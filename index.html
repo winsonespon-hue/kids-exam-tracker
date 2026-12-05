@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>小朋友學業成績與獎勵追蹤 | Kids Exam Tracker</title>
+  <meta name="description" content="手機優先嘅小朋友學業成績記錄、AI 試卷識別、分類獎勵與唔合格扣減追蹤 Web App，支援 Google Sheets 雲端同步及小朋友免密碼唯讀查看模式。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Top Sticky Header -->
+    <header class="top-header">
+      <div class="header-row">
+        <div class="brand-title">
+          <div id="brand-badge" class="brand-badge">🎓</div>
+          <h1 id="app-title">學業成績與獎勵</h1>
+        </div>
+        <button type="button" id="sync-pill" class="sync-pill" title="點擊同步雲端資料">
+          <span class="sync-dot"></span>
+          <span id="sync-pill-text">本機模式</span>
+        </button>
+      </div>
+      <!-- Parent Mode: One-tap Child Switcher -->
+      <div id="child-switcher" class="child-switcher" role="tablist" aria-label="切換小朋友檔案"></div>
+    </header>
+
+    <main class="main-content">
+      <!-- ==================== VIEW 1: DASHBOARD (Parent & Kid Mode) ==================== -->
+      <section id="view-dashboard" class="view-section active">
+        <!-- Hero Points Card -->
+        <div class="hero-points-card">
+          <div class="hero-top">
+            <div>
+              <div id="hero-child-label" class="hero-label">大仔・累積積分結餘</div>
+              <div id="hero-balance" class="hero-balance">0<span class="hero-unit">分</span></div>
+            </div>
+            <div id="hero-grade-badge" class="hero-grade-badge">P5</div>
+          </div>
+
+          <!-- Kid Goal Progress Bar (Shown in both modes, extra motivating in Kid Mode) -->
+          <div id="goal-progress-wrap" class="goal-progress-wrap">
+            <div class="goal-progress-head">
+              <span id="goal-progress-title">🎯 下一個目標獎品</span>
+              <span id="goal-progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="goal-progress-fill" class="progress-fill" style="width: 0%;"></div>
+            </div>
+          </div>
+
+          <div class="points-breakdown">
+            <div class="breakdown-item">
+              <span class="breakdown-label">總獲得獎勵</span>
+              <span id="stat-earned" class="breakdown-val plus">+0</span>
+            </div>
+            <div class="breakdown-item">
+              <span class="breakdown-label">唔合格扣減</span>
+              <span id="stat-deducted" class="breakdown-val minus">-0</span>
+            </div>
+            <div class="breakdown-item">
+              <span class="breakdown-label">已兌換獎品</span>
+              <span id="stat-spent" class="breakdown-val">0</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Trend Chart Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📈 成績趨勢圖</h2>
+              <p class="card-subtitle">點擊圖上圓點可重溫該次試卷原圖</p>
+            </div>
+          </div>
+          <div class="filter-row">
+            <select id="filter-grade" class="input" aria-label="按年級篩選">
+              <option value="">全部年級</option>
+            </select>
+            <select id="filter-subject" class="input" aria-label="按科目篩選">
+              <option value="">全部科目</option>
+            </select>
+          </div>
+          <div id="trend-chart-container"></div>
+        </div>
+
+        <!-- Exam History Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📝 成績紀錄</h2>
+              <p id="records-count-subtitle" class="card-subtitle">共 0 筆紀錄</p>
+            </div>
+            <button type="button" id="btn-quick-add-exam" class="btn btn-primary btn-sm parent-only">＋ 記分</button>
+          </div>
+          <div id="exam-records-list" class="record-list"></div>
+        </div>
+
+        <!-- Kid Mode ONLY: Read-Only Wishlist -->
+        <div id="kid-wishlist-card" class="card hidden">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">🎁 獎品願望清單</h2>
+              <p class="card-subtitle">儲夠積分就可以搵爸爸媽媽幫你兌換！</p>
+            </div>
+          </div>
+          <div id="kid-wishlist-container" class="reward-grid"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: SCAN & RECORD EXAM (Parent Only) ==================== -->
+      <section id="view-scan" class="view-section parent-only">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 id="scan-form-title" class="card-title">📷 影卷自動識別並記分</h2>
+              <p id="scan-child-hint" class="card-subtitle">記錄對象：大仔（P5）</p>
+            </div>
+            <button type="button" id="btn-reset-scan" class="btn btn-secondary btn-sm">重設表單</button>
+          </div>
+
+          <div class="upload-zone">
+            <div style="font-size: 0.86rem; font-weight: 700; color: var(--text-primary);">
+              影測驗卷 / 默書簿封面，AI 自動讀取分數與科目
+            </div>
+            <div class="field-hint">沿用食飯分賬 App 同一套 AI Vision 設定（OpenRouter / Gemini）</div>
+            <div class="upload-actions">
+              <label class="btn btn-primary" for="input-paper-camera">📸 直接開相機</label>
+              <label class="btn btn-secondary" for="input-paper-album">🖼️ 從相簿選擇</label>
+            </div>
+            <input id="input-paper-camera" type="file" accept="image/*" capture="environment" class="hidden" />
+            <input id="input-paper-album" type="file" accept="image/*" class="hidden" />
+
+            <div id="paper-preview-wrap" class="paper-preview-wrap">
+              <img id="paper-preview-img" class="paper-preview-img" alt="試卷預覽圖" />
+              <div style="display:flex; gap:8px; margin-top:8px;">
+                <button type="button" id="btn-rerun-ocr" class="btn btn-secondary btn-sm" style="flex:1;">🤖 重新 AI 識別</button>
+                <button type="button" id="btn-clear-paper" class="btn btn-danger btn-sm">移除相片</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="ocr-status-banner" class="ocr-banner">
+            <span id="ocr-spinner" class="spinner"></span>
+            <span id="ocr-status-text">正在分析試卷…</span>
+          </div>
+
+          <form id="exam-form">
+            <input type="hidden" id="exam-record-id" />
+            <div class="form-grid">
+              <div class="field">
+                <label for="exam-date">評估日期</label>
+                <input id="exam-date" type="date" class="input" required />
+              </div>
+              <div class="field">
+                <label for="exam-grade">所屬年級</label>
+                <select id="exam-grade" class="input" required></select>
+              </div>
+              <div class="field">
+                <label for="exam-subject">科目（可自訂輸入）</label>
+                <input id="exam-subject" list="subject-datalist" class="input" placeholder="例如：數學" required />
+                <datalist id="subject-datalist"></datalist>
+              </div>
+              <div class="field">
+                <label for="exam-type">評估類型</label>
+                <select id="exam-type" class="input" required>
+                  <option value="默書">默書 (Dictation)</option>
+                  <option value="小測">小測 (Quiz)</option>
+                  <option value="測驗">測驗 (Test)</option>
+                  <option value="考試">考試 (Exam)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="exam-score">實際得分</label>
+                <input id="exam-score" type="number" step="0.5" min="0" class="input" placeholder="例如：85" required />
+              </div>
+              <div class="field">
+                <label for="exam-max-score">總分 / 滿分</label>
+                <input id="exam-max-score" type="number" step="0.5" min="1" class="input" value="100" required />
+              </div>
+            </div>
+
+            <!-- Live Reward Calculation Preview -->
+            <div id="reward-preview-box" class="reward-preview-box">
+              <div>
+                <div id="reward-preview-pct" style="font-weight:800; font-size:0.88rem;">得分百分比：--%</div>
+                <div id="reward-preview-reason" class="field-hint">輸入分數後將自動套用獎勵 / 唔合格扣減規則</div>
+              </div>
+              <div id="reward-preview-pts" class="reward-preview-pts">0 分</div>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="exam-points-override">積分變動（可手動微調）</label>
+                <input id="exam-points-override" type="number" step="1" class="input" placeholder="自動計算" />
+              </div>
+              <div class="field">
+                <label for="exam-notes">備註（選填）</label>
+                <input id="exam-notes" type="text" class="input" placeholder="例如：第三單元 / Listening" />
+              </div>
+            </div>
+
+            <button type="submit" id="btn-save-exam" class="btn btn-primary btn-block">💾 確認儲存成績並更新積分</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: REWARD RULES (Parent Only) ==================== -->
+      <section id="view-rules" class="view-section parent-only">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">⚖️ 合格線設定</h2>
+              <p class="card-subtitle">低於合格線會標記為唔合格並於折線圖顯示紅色虛線</p>
+            </div>
+          </div>
+          <div style="display:flex; gap:10px; align-items:center;">
+            <input id="setting-pass-line" type="number" min="1" max="99" class="input" style="max-width:120px;" value="60" />
+            <span style="font-weight:700;">% 為合格線</span>
+            <button type="button" id="btn-save-pass-line" class="btn btn-primary btn-sm" style="margin-left:auto;">儲存</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">➕ 新增獎勵 / 唔合格扣減規則</h2>
+              <p class="card-subtitle">優先權：特定科目 ＞ 特定評估類型 ＞ 所有科目通用</p>
+            </div>
+          </div>
+          <form id="rule-form">
+            <div class="form-grid">
+              <div class="field">
+                <label for="rule-cat-type">適用分類</label>
+                <select id="rule-cat-type" class="input">
+                  <option value="all">所有科目通用</option>
+                  <option value="exam_type">按評估類型（如考試/默書）</option>
+                  <option value="subject">按特定科目（如數學/英文）</option>
+                </select>
+              </div>
+              <div class="field" id="rule-cat-value-wrap" style="display:none;">
+                <label for="rule-cat-value">指定名稱</label>
+                <input id="rule-cat-value" type="text" class="input" placeholder="例如：考試 或 數學" />
+              </div>
+              <div class="field">
+                <label for="rule-min-pct">最低百分比 (%)</label>
+                <input id="rule-min-pct" type="number" step="0.1" min="0" max="100" class="input" placeholder="例如：90" required />
+              </div>
+              <div class="field">
+                <label for="rule-max-pct">最高百分比 (%)</label>
+                <input id="rule-max-pct" type="number" step="0.1" min="0" max="100" class="input" placeholder="例如：100" required />
+              </div>
+              <div class="field">
+                <label for="rule-points">獎懲積分（負數＝扣分）</label>
+                <input id="rule-points" type="number" step="1" class="input" placeholder="例如：30 或 -15" required />
+              </div>
+              <div class="field">
+                <label for="rule-desc">規則說明</label>
+                <input id="rule-desc" type="text" class="input" placeholder="例如：數學高分額外獎" required />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">新增規則</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">📋 現有分類獎勵與扣減規則</h2>
+          </div>
+          <div id="rules-list-container"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: REDEEM STORE (Parent Only) ==================== -->
+      <section id="view-redeem" class="view-section parent-only">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">🎁 獎品兌換商店</h2>
+              <p id="redeem-balance-hint" class="card-subtitle">目前結餘：0 分</p>
+            </div>
+          </div>
+          <div id="redeem-catalog-list" class="reward-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">➕ 新增自訂獎品</h2>
+          </div>
+          <form id="reward-item-form">
+            <div class="form-grid">
+              <div class="field">
+                <label for="reward-item-icon">圖示 Emoji</label>
+                <input id="reward-item-icon" type="text" class="input" value="🎁" maxlength="4" />
+              </div>
+              <div class="field">
+                <label for="reward-item-cost">所需積分</label>
+                <input id="reward-item-cost" type="number" min="1" class="input" placeholder="例如：100" required />
+              </div>
+              <div class="field full">
+                <label for="reward-item-name">獎品名稱</label>
+                <input id="reward-item-name" type="text" class="input" placeholder="例如：週末去主題樂園 / 買 LEGO" required />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-secondary btn-block">加入獎品清單</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">🧾 已兌換紀錄</h2>
+          </div>
+          <div id="redeem-logs-list" class="record-list"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5: SETTINGS (Parent Only) ==================== -->
+      <section id="view-settings" class="view-section parent-only">
+        <!-- Children Profiles & Kid Read-Only Links -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">👧🏻👦🏻 子女檔案與唯讀連結</h2>
+              <p class="card-subtitle">複製專屬連結畀小朋友，免密碼查看成績與積分（不能修改）</p>
+            </div>
+          </div>
+          <div id="settings-children-list"></div>
+
+          <hr style="border:none; border-top:1px solid var(--border-subtle); margin:14px 0;" />
+          <form id="child-form">
+            <input type="hidden" id="child-edit-id" />
+            <div class="form-grid">
+              <div class="field">
+                <label for="child-name">小朋友名字</label>
+                <input id="child-name" type="text" class="input" placeholder="例如：大仔 / 細仔" required />
+              </div>
+              <div class="field">
+                <label for="child-grade">現時就讀年級</label>
+                <select id="child-grade" class="input" required></select>
+              </div>
+              <div class="field full">
+                <label for="child-color">頭像代表顏色</label>
+                <input id="child-color" type="color" class="input" value="#2563EB" style="height:42px; padding:4px;" />
+              </div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button type="submit" id="btn-save-child" class="btn btn-primary" style="flex:1;">儲存小朋友檔案</button>
+              <button type="button" id="btn-cancel-child-edit" class="btn btn-secondary hidden">取消</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Google Sheets + Apps Script Cloud Sync -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">☁️ 雲端同步（Google Sheets + Drive）</h2>
+              <p class="card-subtitle">請使用全新獨立嘅 Kids_Exam_Tracker Sheet 與 Apps Script</p>
+            </div>
+          </div>
+          <div id="cloud-status-box" class="status-box warn">
+            尚未設定 Web App URL 或通行碼，目前資料暫存於此瀏覽器本機。
+          </div>
+          <div class="field">
+            <label for="setting-gas-url">Google Apps Script Web App URL（/exec 結尾）</label>
+            <input id="setting-gas-url" type="url" class="input" placeholder="https://script.google.com/macros/s/.../exec" />
+          </div>
+          <div class="field">
+            <label for="setting-passcode">家長管理通行碼（PASSCODE）</label>
+            <input id="setting-passcode" type="password" class="input" placeholder="對應 Code.gs 內嘅 DEFAULT_PASSCODE" />
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; font-size:0.82rem; font-weight:600; margin-bottom:12px; cursor:pointer;">
+            <input id="setting-remember-device" type="checkbox" />
+            記住呢部私人裝置嘅家長通行碼
+          </label>
+          <div style="display:flex; gap:8px;">
+            <button type="button" id="btn-save-sync-settings" class="btn btn-primary" style="flex:1;">儲存並測試連線</button>
+            <button type="button" id="btn-pull-cloud" class="btn btn-secondary">拉取雲端資料</button>
+          </div>
+        </div>
+
+        <!-- AI Vision Settings (Identical to lunch-split) -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">🤖 AI 試卷識別設定（沿用食飯分賬設定）</h2>
+              <p class="card-subtitle">可直接貼上同一組 OpenRouter / Gemini API Key 及模型</p>
+            </div>
+          </div>
+          <div class="field">
+            <label for="setting-ai-provider">AI 視覺供應商</label>
+            <select id="setting-ai-provider" class="input">
+              <option value="openrouter">OpenRouter（香港免 VPN 推薦・支援免費視覺模型）</option>
+              <option value="gemini">Google Gemini API（直連）</option>
+              <option value="custom">自訂 OpenAI 相容端點（智譜 / 通義千問 / OpenAI）</option>
+            </select>
+          </div>
+          <div class="field" id="custom-endpoint-field" style="display:none;">
+            <label for="setting-ai-endpoint">自訂 API Endpoint URL</label>
+            <input id="setting-ai-endpoint" type="url" class="input" placeholder="https://open.bigmodel.cn/api/paas/v4/chat/completions" />
+          </div>
+          <div class="field">
+            <label id="label-ai-key" for="setting-ai-key">OpenRouter API Key</label>
+            <input id="setting-ai-key" type="password" class="input" placeholder="sk-or-v1-...（沿用食飯 App 同一組 Key）" />
+            <div id="hint-ai-key" class="field-hint"></div>
+          </div>
+          <div class="field">
+            <label for="setting-ai-model-preset">快速選擇視覺模型</label>
+            <select id="setting-ai-model-preset" class="input"></select>
+          </div>
+          <div class="field">
+            <label for="setting-ai-model">實際使用模型 ID</label>
+            <input id="setting-ai-model" type="text" class="input" placeholder="nvidia/nemotron-3.5-super-vl:free" />
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button type="button" id="btn-save-ai-settings" class="btn btn-primary" style="flex:1;">儲存 AI 設定</button>
+            <button type="button" id="btn-test-ai-key" class="btn btn-secondary">驗證 Key</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation Bar (Parent Mode Only) -->
+    <nav id="bottom-nav" class="bottom-nav parent-only" aria-label="主導覽列">
+      <button type="button" class="nav-btn active" data-view="dashboard">
+        <span class="nav-ico">📊</span>
+        <span>總覽</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="scan">
+        <span class="nav-ico">📷</span>
+        <span>影卷記分</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="rules">
+        <span class="nav-ico">⚖️</span>
+        <span>獎勵規則</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="redeem">
+        <span class="nav-ico">🎁</span>
+        <span>獎品兌換</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="settings">
+        <span class="nav-ico">⚙️</span>
+        <span>設定</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Exam Record Detail & Paper Image Modal -->
+  <div id="record-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-sheet">
+      <div class="card-header">
+        <h3 id="modal-title" class="card-title">試卷詳情</h3>
+        <button type="button" id="btn-close-modal" class="btn btn-secondary btn-sm">關閉</button>
+      </div>
+      <div id="modal-body"></div>
+      <div id="modal-parent-actions" class="parent-only" style="display:flex; gap:8px; margin-top:14px;">
+        <button type="button" id="btn-modal-edit" class="btn btn-secondary" style="flex:1;">✏️ 修改此筆紀錄</button>
+        <button type="button" id="btn-modal-delete" class="btn btn-danger">🗑️ 刪除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="./config.js"></script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

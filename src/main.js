@@ -1,0 +1,1213 @@
+/**
+ * ============================================================================
+ * 應用主控制器 (src/main.js)
+ * ============================================================================
+ */
+
+import { dataService } from './services/dataService.js';
+import {
+  AI_MODEL_PRESETS,
+  compressImageFile,
+  recognizeExamPaper,
+  verifyOpenRouterKey
+} from './services/aiVisionService.js';
+import {
+  DEFAULT_SUBJECTS,
+  GRADE_OPTIONS,
+  calculatePercentage,
+  computeChildPointsSummary,
+  evaluateReward,
+  formatRuleLabel
+} from './utils/rewardEngine.js';
+import { renderTrendChart } from './utils/chartRenderer.js';
+
+// ==================== App State ====================
+
+const urlParams = new URLSearchParams(window.location.search);
+const isKidMode = urlParams.get('mode') === 'kid';
+const kidUrlChildId = urlParams.get('child_id') || '';
+const kidUrlGas = urlParams.get('gas') || '';
+
+const state = {
+  isKidMode,
+  activeView: 'dashboard',
+  activeChildId: '',
+  filterGrade: '',
+  filterSubject: '',
+  data: dataService.loadLocalData(),
+  draftImage: null, // { dataUrl, base64, mimeType, sizeKB }
+  editingRecordId: '',
+  modalRecordId: ''
+};
+
+// ==================== Helpers ====================
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function todayStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+let toastTimer = null;
+function showToast(msg, duration = 2800) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('visible'), duration);
+}
+
+function setSyncStatus(status, label) {
+  const pill = document.getElementById('sync-pill');
+  const text = document.getElementById('sync-pill-text');
+  if (!pill || !text) return;
+  pill.className = `sync-pill ${status}`;
+  text.textContent = label;
+}
+
+function getActiveChild() {
+  return state.data.children.find((c) => c.child_id === state.activeChildId) || state.data.children[0] || null;
+}
+
+function getAllSubjects() {
+  const set = new Set(DEFAULT_SUBJECTS);
+  for (const r of state.data.exam_records) {
+    if (r.subject) set.add(r.subject);
+  }
+  return Array.from(set);
+}
+
+// ==================== Initialization ====================
+
+async function init() {
+  populateStaticSelects();
+  bindEvents();
+
+  if (state.isKidMode) {
+    applyKidModeIsolation();
+    await loadKidModeData();
+  } else {
+    state.activeChildId = state.data.children[0]?.child_id || '';
+    resetExamForm();
+    renderAll();
+
+    if (dataService.isParentCloudReady()) {
+      await syncFromCloud(true);
+    } else {
+      setSyncStatus('local', '本機模式');
+    }
+  }
+}
+
+function applyKidModeIsolation() {
+  document.getElementById('app-shell').classList.add('kid-mode');
+  document.querySelectorAll('.parent-only').forEach((el) => el.remove());
+  document.getElementById('child-switcher').classList.add('hidden');
+  document.getElementById('kid-wishlist-card').classList.remove('hidden');
+  setSyncStatus('readonly', '小朋友唯讀模式');
+}
+
+async function loadKidModeData() {
+  setSyncStatus('syncing', '載入成績中…');
+  try {
+    const res = await dataService.fetchKidReadOnlyData(kidUrlChildId, kidUrlGas);
+    const { child, exam_records, redeem_logs, reward_catalog } = res.data || {};
+    if (!child) {
+      showToast('搵唔到該小朋友嘅檔案，請向家長確認連結', 4500);
+      setSyncStatus('err', '找不到檔案');
+      return;
+    }
+    state.data = {
+      children: [child],
+      exam_records: exam_records || [],
+      reward_rules: [],
+      redeem_logs: redeem_logs || [],
+      reward_catalog: reward_catalog || []
+    };
+    state.activeChildId = child.child_id;
+    document.getElementById('app-title').textContent = `${child.name} 嘅成績與積分`;
+    setSyncStatus('readonly', res.source === 'cloud' ? '唯讀・雲端同步' : '唯讀模式');
+    renderDashboard();
+  } catch (err) {
+    console.error(err);
+    setSyncStatus('err', '載入失敗');
+    showToast(`無法載入成績：${err.message}`, 4500);
+  }
+}
+
+async function syncFromCloud(silent = false) {
+  if (!dataService.isParentCloudReady()) {
+    setSyncStatus('local', '本機模式');
+    return;
+  }
+  setSyncStatus('syncing', '同步中…');
+  try {
+    const res = await dataService.fetchAllData();
+    state.data = res.data;
+    if (!state.data.children.some((c) => c.child_id === state.activeChildId)) {
+      state.activeChildId = state.data.children[0]?.child_id || '';
+    }
+    setSyncStatus('ok', '雲端已同步');
+    renderAll();
+    if (!silent) showToast('已從 Google Sheets 同步最新資料');
+  } catch (err) {
+    console.error(err);
+    setSyncStatus('err', '同步失敗');
+    if (!silent) showToast(`同步失敗：${err.message}`, 4000);
+  }
+}
+
+function populateStaticSelects() {
+  const gradeOptionsHtml = GRADE_OPTIONS.map((g) => `<option value="${g}">${g}</option>`).join('');
+  const examGrade = document.getElementById('exam-grade');
+  const childGrade = document.getElementById('child-grade');
+  if (examGrade) examGrade.innerHTML = gradeOptionsHtml;
+  if (childGrade) childGrade.innerHTML = gradeOptionsHtml;
+}
+
+// ==================== Navigation ====================
+
+function switchView(viewName) {
+  if (state.isKidMode) return;
+  state.activeView = viewName;
+  document.querySelectorAll('.view-section').forEach((sec) => {
+    sec.classList.toggle('active', sec.id === `view-${viewName}`);
+  });
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === viewName);
+  });
+
+  if (viewName === 'dashboard') renderDashboard();
+  if (viewName === 'scan') renderScanContext();
+  if (viewName === 'rules') renderRulesView();
+  if (viewName === 'redeem') renderRedeemView();
+  if (viewName === 'settings') renderSettingsView();
+}
+
+// ==================== Rendering ====================
+
+function renderAll() {
+  renderChildSwitcher();
+  renderSubjectDatalist();
+  renderDashboard();
+  if (!state.isKidMode) {
+    renderScanContext();
+    renderRulesView();
+    renderRedeemView();
+    renderSettingsView();
+  }
+}
+
+function renderChildSwitcher() {
+  const active = getActiveChild();
+  if (active) {
+    document.documentElement.style.setProperty('--accent-child', active.avatar_color || '#2563EB');
+  }
+  if (state.isKidMode) return;
+
+  const container = document.getElementById('child-switcher');
+  container.innerHTML = state.data.children
+    .map((child) => {
+      const summary = computeChildPointsSummary(child.child_id, state.data.exam_records, state.data.redeem_logs);
+      const isActive = child.child_id === state.activeChildId;
+      const initial = escapeHtml(String(child.name || '?').slice(0, 1));
+      return `
+        <button
+          type="button"
+          class="child-chip ${isActive ? 'active' : ''}"
+          style="--chip-color: ${escapeHtml(child.avatar_color || '#2563EB')};"
+          data-child-id="${escapeHtml(child.child_id)}"
+        >
+          <span class="child-avatar-dot">${initial}</span>
+          <span>${escapeHtml(child.name)}</span>
+          <span class="child-chip-grade">${escapeHtml(child.current_grade)}・${summary.balance}分</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  container.querySelectorAll('.child-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeChildId = btn.dataset.childId;
+      state.filterGrade = '';
+      state.filterSubject = '';
+      renderAll();
+    });
+  });
+}
+
+function renderSubjectDatalist() {
+  const dl = document.getElementById('subject-datalist');
+  if (!dl) return;
+  dl.innerHTML = getAllSubjects()
+    .map((s) => `<option value="${escapeHtml(s)}"></option>`)
+    .join('');
+}
+
+function renderDashboard() {
+  const child = getActiveChild();
+  if (!child) return;
+
+  document.documentElement.style.setProperty('--accent-child', child.avatar_color || '#2563EB');
+
+  const summary = computeChildPointsSummary(child.child_id, state.data.exam_records, state.data.redeem_logs);
+  document.getElementById('hero-child-label').textContent = `${child.name}・累積積分結餘`;
+  const balEl = document.getElementById('hero-balance');
+  balEl.className = `hero-balance ${summary.balance < 0 ? 'negative' : ''}`;
+  balEl.innerHTML = `${summary.balance}<span class="hero-unit">分</span>`;
+  document.getElementById('hero-grade-badge').textContent = child.current_grade || 'P1';
+
+  document.getElementById('stat-earned').textContent = `+${summary.totalEarned}`;
+  document.getElementById('stat-deducted').textContent = `-${summary.totalDeducted}`;
+  document.getElementById('stat-spent').textContent = `${summary.totalSpent}`;
+
+  // Goal progress bar (find next unreached reward or cheapest reward)
+  const catalog = [...(state.data.reward_catalog || [])].sort((a, b) => Number(a.points_cost) - Number(b.points_cost));
+  const nextGoal = catalog.find((item) => Number(item.points_cost) > summary.balance) || catalog[catalog.length - 1];
+  const progressWrap = document.getElementById('goal-progress-wrap');
+  if (nextGoal) {
+    progressWrap.classList.remove('hidden');
+    const cost = Math.max(1, Number(nextGoal.points_cost) || 100);
+    const pct = Math.max(0, Math.min(100, Math.round((summary.balance / cost) * 100)));
+    const remain = Math.max(0, cost - summary.balance);
+    document.getElementById('goal-progress-title').textContent =
+      remain === 0
+        ? `🎉 已達標！可兌換「${nextGoal.icon || '🎁'} ${nextGoal.reward_name}」`
+        : `🎯 目標：${nextGoal.icon || '🎁'} ${nextGoal.reward_name}（差 ${remain} 分）`;
+    document.getElementById('goal-progress-pct').textContent = `${pct}%`;
+    document.getElementById('goal-progress-fill').style.width = `${pct}%`;
+  } else {
+    progressWrap.classList.add('hidden');
+  }
+
+  // Child's records & dynamic filters
+  const childRecords = state.data.exam_records.filter((r) => r.child_id === child.child_id);
+  const grades = Array.from(new Set(childRecords.map((r) => r.grade).filter(Boolean)));
+  const subjects = Array.from(new Set(childRecords.map((r) => r.subject).filter(Boolean)));
+
+  const gradeSel = document.getElementById('filter-grade');
+  const subjSel = document.getElementById('filter-subject');
+  gradeSel.innerHTML = `<option value="">全部年級</option>` + grades.map((g) => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join('');
+  subjSel.innerHTML = `<option value="">全部科目</option>` + subjects.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+  gradeSel.value = grades.includes(state.filterGrade) ? state.filterGrade : '';
+  subjSel.value = subjects.includes(state.filterSubject) ? state.filterSubject : '';
+
+  const filtered = childRecords
+    .filter((r) => (!gradeSel.value || r.grade === gradeSel.value) && (!subjSel.value || r.subject === subjSel.value))
+    .sort((a, b) => String(b.exam_date || '').localeCompare(String(a.exam_date || '')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+
+  const passLine = dataService.getSettings().passLine || 60;
+  renderTrendChart(document.getElementById('trend-chart-container'), filtered, {
+    passLine,
+    accentColor: child.avatar_color || '#2563EB',
+    onSelectRecord: (rec) => openRecordModal(rec)
+  });
+
+  document.getElementById('records-count-subtitle').textContent = `共 ${filtered.length} 筆成績紀錄`;
+  const listEl = document.getElementById('exam-records-list');
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">暫時未有成績紀錄${state.isKidMode ? '' : '，點選下方「影卷記分」新增第一份試卷！'}</div>`;
+  } else {
+    listEl.innerHTML = filtered
+      .map((rec) => {
+        const pct = Number(rec.percentage) || 0;
+        const isPass = pct >= passLine;
+        const delta = Number(rec.points_delta) || 0;
+        const deltaClass = delta > 0 ? 'pos' : delta < 0 ? 'neg' : 'zero';
+        const deltaText = delta > 0 ? `+${delta}分` : `${delta}分`;
+        return `
+          <div class="record-item" data-record-id="${escapeHtml(rec.record_id)}">
+            <div class="record-left">
+              <div class="score-ring ${isPass ? 'pass' : 'fail'}">
+                <span>${Math.round(pct)}%</span>
+                <span class="score-ring-sub">${rec.score}/${rec.max_score}</span>
+              </div>
+              <div class="record-meta">
+                <div class="record-title">
+                  <span>${escapeHtml(rec.subject)}</span>
+                  <span class="tag-chip">${escapeHtml(rec.exam_type)}</span>
+                  <span class="tag-chip">${escapeHtml(rec.grade)}</span>
+                </div>
+                <div class="record-sub">${escapeHtml(rec.exam_date)}${rec.notes ? `・${escapeHtml(rec.notes)}` : ''}</div>
+              </div>
+            </div>
+            <div class="record-right">
+              <span class="points-badge ${deltaClass}">${deltaText}</span>
+              ${rec.image_url ? '<span class="paper-thumb-tag">📄 睇試卷</span>' : ''}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    listEl.querySelectorAll('.record-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const rec = filtered.find((r) => r.record_id === el.dataset.recordId);
+        if (rec) openRecordModal(rec);
+      });
+    });
+  }
+
+  // Kid Mode Read-Only Wishlist
+  if (state.isKidMode) {
+    const wishEl = document.getElementById('kid-wishlist-container');
+    if (catalog.length === 0) {
+      wishEl.innerHTML = '<div class="empty-state">爸爸媽媽仲未設定獎品願望清單</div>';
+    } else {
+      wishEl.innerHTML = catalog
+        .map((item) => {
+          const cost = Number(item.points_cost) || 0;
+          const enough = summary.balance >= cost;
+          const diff = cost - summary.balance;
+          return `
+            <div class="reward-card">
+              <div class="reward-card-left">
+                <div class="reward-icon">${escapeHtml(item.icon || '🎁')}</div>
+                <div>
+                  <div class="reward-name">${escapeHtml(item.reward_name)}</div>
+                  <div class="reward-cost">需要 ${cost} 積分</div>
+                </div>
+              </div>
+              <span class="wishlist-status ${enough ? 'ready' : 'need'}">
+                ${enough ? '✅ 夠分啦！' : `仲差 ${diff} 分`}
+              </span>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
+}
+
+// ==================== Scan & Exam Form (Parent Only) ====================
+
+function renderScanContext() {
+  const child = getActiveChild();
+  if (!child) return;
+  document.getElementById('scan-child-hint').textContent = `記錄對象：${child.name}（${child.current_grade}）`;
+  if (!state.editingRecordId && !document.getElementById('exam-grade').value) {
+    document.getElementById('exam-grade').value = child.current_grade || 'P1';
+  }
+  updateLiveRewardPreview();
+}
+
+function resetExamForm() {
+  const child = getActiveChild();
+  state.editingRecordId = '';
+  state.draftImage = null;
+  document.getElementById('exam-record-id').value = '';
+  document.getElementById('scan-form-title').textContent = '📷 影卷自動識別並記分';
+  document.getElementById('exam-date').value = todayStr();
+  document.getElementById('exam-grade').value = child?.current_grade || 'P1';
+  document.getElementById('exam-subject').value = '';
+  document.getElementById('exam-type').value = '測驗';
+  document.getElementById('exam-score').value = '';
+  document.getElementById('exam-max-score').value = '100';
+  document.getElementById('exam-points-override').value = '';
+  document.getElementById('exam-notes').value = '';
+  document.getElementById('paper-preview-wrap').classList.remove('visible');
+  document.getElementById('paper-preview-img').src = '';
+  hideOcrBanner();
+  updateLiveRewardPreview();
+}
+
+function loadRecordIntoForm(rec) {
+  state.editingRecordId = rec.record_id;
+  state.draftImage = null;
+  document.getElementById('exam-record-id').value = rec.record_id;
+  document.getElementById('scan-form-title').textContent = '✏️ 修改成績紀錄';
+  document.getElementById('exam-date').value = rec.exam_date || todayStr();
+  document.getElementById('exam-grade').value = rec.grade || 'P1';
+  document.getElementById('exam-subject').value = rec.subject || '';
+  document.getElementById('exam-type').value = rec.exam_type || '測驗';
+  document.getElementById('exam-score').value = rec.score;
+  document.getElementById('exam-max-score').value = rec.max_score || 100;
+  document.getElementById('exam-points-override').value = rec.points_delta;
+  document.getElementById('exam-notes').value = rec.notes || '';
+
+  if (rec.image_url) {
+    document.getElementById('paper-preview-img').src = rec.image_url;
+    document.getElementById('paper-preview-wrap').classList.add('visible');
+  } else {
+    document.getElementById('paper-preview-wrap').classList.remove('visible');
+  }
+  hideOcrBanner();
+  updateLiveRewardPreview();
+  switchView('scan');
+}
+
+function updateLiveRewardPreview() {
+  const scoreVal = document.getElementById('exam-score')?.value;
+  const maxVal = document.getElementById('exam-max-score')?.value;
+  const subject = document.getElementById('exam-subject')?.value || '';
+  const examType = document.getElementById('exam-type')?.value || '';
+  const box = document.getElementById('reward-preview-box');
+  const pctEl = document.getElementById('reward-preview-pct');
+  const reasonEl = document.getElementById('reward-preview-reason');
+  const ptsEl = document.getElementById('reward-preview-pts');
+
+  if (!box) return;
+  if (scoreVal === '' || !Number(maxVal)) {
+    box.className = 'reward-preview-box';
+    pctEl.textContent = '得分百分比：--%';
+    reasonEl.textContent = '輸入分數後將自動套用獎勵 / 唔合格扣減規則';
+    ptsEl.textContent = '0 分';
+    return;
+  }
+
+  const pct = calculatePercentage(scoreVal, maxVal);
+  const passLine = dataService.getSettings().passLine || 60;
+  const res = evaluateReward({
+    subject,
+    examType,
+    percentage: pct,
+    rules: state.data.reward_rules,
+    passLine
+  });
+
+  pctEl.textContent = `得分百分比：${pct}%（${res.isPass ? '合格' : '唔合格'}）`;
+  reasonEl.textContent = res.reason;
+  const sign = res.points > 0 ? `+${res.points}` : `${res.points}`;
+  ptsEl.textContent = `${sign} 分`;
+  box.className = `reward-preview-box ${res.points > 0 ? 'pos' : res.points < 0 ? 'neg' : ''}`;
+}
+
+function showOcrBanner(msg, { loading = false, isError = false } = {}) {
+  const banner = document.getElementById('ocr-status-banner');
+  const spinner = document.getElementById('ocr-spinner');
+  const text = document.getElementById('ocr-status-text');
+  banner.classList.add('visible');
+  banner.classList.toggle('error', isError);
+  spinner.style.display = loading ? 'inline-block' : 'none';
+  text.textContent = msg;
+}
+
+function hideOcrBanner() {
+  document.getElementById('ocr-status-banner')?.classList.remove('visible');
+}
+
+async function handlePaperFileSelected(file) {
+  if (!file) return;
+  if (!file.type.startsWith('image/')) {
+    showToast('請選擇圖片檔案（JPG / PNG / HEIC）');
+    return;
+  }
+
+  try {
+    showOcrBanner('正在壓縮試卷相片以加快 AI 識別…', { loading: true });
+    const compressed = await compressImageFile(file);
+    state.draftImage = compressed;
+    document.getElementById('paper-preview-img').src = compressed.dataUrl;
+    document.getElementById('paper-preview-wrap').classList.add('visible');
+    await runAiOcrOnDraft();
+  } catch (err) {
+    showOcrBanner(`處理圖片失敗：${err.message}`, { isError: true });
+  }
+}
+
+async function runAiOcrOnDraft() {
+  if (!state.draftImage?.base64) {
+    showToast('請先影相或選擇試卷相片');
+    return;
+  }
+  const child = getActiveChild();
+  const settings = dataService.getSettings();
+  try {
+    const { parsed, usedModel } = await recognizeExamPaper({
+      base64: state.draftImage.base64,
+      mimeType: state.draftImage.mimeType,
+      aiSettings: settings,
+      defaultGrade: child?.current_grade || 'P1',
+      onStatus: (msg) => showOcrBanner(msg, { loading: true })
+    });
+
+    if (parsed.exam_date && /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.exam_date))) {
+      document.getElementById('exam-date').value = parsed.exam_date;
+    }
+    if (parsed.subject) {
+      document.getElementById('exam-subject').value = String(parsed.subject).trim();
+    }
+    if (parsed.exam_type && ['默書', '小測', '測驗', '考試'].includes(parsed.exam_type)) {
+      document.getElementById('exam-type').value = parsed.exam_type;
+    }
+    if (parsed.grade && GRADE_OPTIONS.includes(String(parsed.grade).toUpperCase())) {
+      document.getElementById('exam-grade').value = String(parsed.grade).toUpperCase();
+    } else if (child?.current_grade) {
+      document.getElementById('exam-grade').value = child.current_grade;
+    }
+    if (parsed.score !== null && parsed.score !== undefined && !isNaN(Number(parsed.score))) {
+      document.getElementById('exam-score').value = Number(parsed.score);
+    }
+    if (parsed.max_score && !isNaN(Number(parsed.max_score)) && Number(parsed.max_score) > 0) {
+      document.getElementById('exam-max-score').value = Number(parsed.max_score);
+    }
+    if (parsed.notes) {
+      document.getElementById('exam-notes').value = String(parsed.notes).trim();
+    }
+    document.getElementById('exam-points-override').value = '';
+    updateLiveRewardPreview();
+    showOcrBanner(`AI 識別完成（使用 ${usedModel}）！請核對欄位後按儲存。`);
+    showToast('試卷 AI 識別完成！');
+  } catch (err) {
+    console.error('OCR Error:', err);
+    showOcrBanner(`AI 識別失敗：${err.message}（你仍可手動填寫）`, { isError: true });
+  }
+}
+
+// ==================== Rules View (Parent Only) ====================
+
+function renderRulesView() {
+  const settings = dataService.getSettings();
+  document.getElementById('setting-pass-line').value = settings.passLine || 60;
+
+  const container = document.getElementById('rules-list-container');
+  const rules = [...(state.data.reward_rules || [])];
+  if (rules.length === 0) {
+    container.innerHTML = '<div class="empty-state">暫時未有獎勵規則，請於上方新增。</div>';
+    return;
+  }
+
+  // 按分類排序：subject -> exam_type -> all，再按 min_pct 降序
+  const order = { subject: 1, exam_type: 2, all: 3 };
+  rules.sort((a, b) => (order[a.category_type] || 9) - (order[b.category_type] || 9) || Number(b.min_pct) - Number(a.min_pct));
+
+  container.innerHTML = rules
+    .map((rule) => {
+      const pts = Number(rule.points) || 0;
+      const badgeClass = pts > 0 ? 'pos' : pts < 0 ? 'neg' : 'zero';
+      return `
+        <div class="rule-row">
+          <div class="rule-info">
+            <div class="rule-title">${escapeHtml(rule.description || formatRuleLabel(rule))}</div>
+            <div class="rule-sub">${escapeHtml(formatRuleLabel(rule))}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="points-badge ${badgeClass}">${pts > 0 ? `+${pts}` : pts}分</span>
+            <button type="button" class="btn btn-danger btn-sm btn-del-rule" data-rule-id="${escapeHtml(rule.rule_id)}">刪除</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  container.querySelectorAll('.btn-del-rule').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ruleId = btn.dataset.ruleId;
+      if (!confirm('確定要刪除此獎勵規則？')) return;
+      try {
+        await dataService.deleteRewardRule(ruleId);
+        state.data.reward_rules = state.data.reward_rules.filter((r) => r.rule_id !== ruleId);
+        dataService.saveLocalData(state.data);
+        renderRulesView();
+        showToast('已刪除規則');
+      } catch (err) {
+        showToast(`刪除失敗：${err.message}`, 4000);
+      }
+    });
+  });
+}
+
+// ==================== Redeem Store View (Parent Only) ====================
+
+function renderRedeemView() {
+  const child = getActiveChild();
+  if (!child) return;
+  const summary = computeChildPointsSummary(child.child_id, state.data.exam_records, state.data.redeem_logs);
+  document.getElementById('redeem-balance-hint').textContent = `${child.name} 目前結餘：${summary.balance} 積分`;
+
+  const catalogEl = document.getElementById('redeem-catalog-list');
+  const catalog = state.data.reward_catalog || [];
+  if (catalog.length === 0) {
+    catalogEl.innerHTML = '<div class="empty-state">尚未建立獎品項目，請於下方新增。</div>';
+  } else {
+    catalogEl.innerHTML = catalog
+      .map((item) => {
+        const cost = Number(item.points_cost) || 0;
+        const canRedeem = summary.balance >= cost;
+        return `
+          <div class="reward-card">
+            <div class="reward-card-left">
+              <div class="reward-icon">${escapeHtml(item.icon || '🎁')}</div>
+              <div>
+                <div class="reward-name">${escapeHtml(item.reward_name)}</div>
+                <div class="reward-cost">${cost} 積分</div>
+              </div>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <button
+                type="button"
+                class="btn btn-success btn-sm btn-redeem-now"
+                data-reward-id="${escapeHtml(item.reward_id)}"
+                ${canRedeem ? '' : 'disabled'}
+              >兌換</button>
+              <button
+                type="button"
+                class="btn btn-danger btn-sm btn-del-reward-item"
+                data-reward-id="${escapeHtml(item.reward_id)}"
+                title="移除獎品"
+              >✕</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    catalogEl.querySelectorAll('.btn-redeem-now').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const item = catalog.find((i) => i.reward_id === btn.dataset.rewardId);
+        if (!item) return;
+        if (!confirm(`確定為「${child.name}」兌換「${item.reward_name}」（扣除 ${item.points_cost} 積分）？`)) return;
+        const log = {
+          redeem_id: `rdm_${Date.now().toString(36)}`,
+          child_id: child.child_id,
+          redeem_date: todayStr(),
+          reward_name: item.reward_name,
+          points_spent: Number(item.points_cost) || 0
+        };
+        try {
+          const saved = await dataService.redeemReward(log);
+          state.data.redeem_logs.unshift(saved);
+          dataService.saveLocalData(state.data);
+          renderAll();
+          showToast(`已成功為 ${child.name} 兌換「${item.reward_name}」！`);
+        } catch (err) {
+          showToast(`兌換失敗：${err.message}`, 4000);
+        }
+      });
+    });
+
+    catalogEl.querySelectorAll('.btn-del-reward-item').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.rewardId;
+        if (!confirm('確定從商店移除此獎品？')) return;
+        try {
+          await dataService.deleteRewardCatalogItem(id);
+          state.data.reward_catalog = state.data.reward_catalog.filter((i) => i.reward_id !== id);
+          dataService.saveLocalData(state.data);
+          renderRedeemView();
+          showToast('已移除獎品');
+        } catch (err) {
+          showToast(`移除失敗：${err.message}`, 4000);
+        }
+      });
+    });
+  }
+
+  const logs = state.data.redeem_logs
+    .filter((l) => l.child_id === child.child_id)
+    .sort((a, b) => String(b.redeem_date || '').localeCompare(String(a.redeem_date || '')));
+  const logsEl = document.getElementById('redeem-logs-list');
+  if (logs.length === 0) {
+    logsEl.innerHTML = '<div class="empty-state">暫時未有獎品兌換紀錄</div>';
+  } else {
+    logsEl.innerHTML = logs
+      .map(
+        (l) => `
+          <div class="rule-row">
+            <div class="rule-info">
+              <div class="rule-title">🎁 ${escapeHtml(l.reward_name)}</div>
+              <div class="rule-sub">兌換日期：${escapeHtml(l.redeem_date)}</div>
+            </div>
+            <span class="points-badge neg">-${l.points_spent}分</span>
+          </div>
+        `
+      )
+      .join('');
+  }
+}
+
+// ==================== Settings View (Parent Only) ====================
+
+function buildKidReadOnlyLink(childId) {
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('mode', 'kid');
+  url.searchParams.set('child_id', childId);
+  const gasUrl = dataService.getSettings().gasUrl?.trim();
+  if (gasUrl) {
+    url.searchParams.set('gas', gasUrl);
+  }
+  return url.toString();
+}
+
+function renderAiProviderFields(provider, currentModel) {
+  const prov = provider || 'openrouter';
+  const customWrap = document.getElementById('custom-endpoint-field');
+  const keyLabel = document.getElementById('label-ai-key');
+  const keyInput = document.getElementById('setting-ai-key');
+  const keyHint = document.getElementById('hint-ai-key');
+  const presetSelect = document.getElementById('setting-ai-model-preset');
+  const modelInput = document.getElementById('setting-ai-model');
+
+  customWrap.style.display = prov === 'custom' ? 'flex' : 'none';
+
+  if (prov === 'openrouter') {
+    keyLabel.textContent = 'OpenRouter API Key';
+    keyInput.placeholder = 'sk-or-v1-...（沿用食飯分賬 App 同一組 Key）';
+    keyHint.innerHTML =
+      'API Key 只儲存於此瀏覽器本機（localStorage），唔會寫入公開程式碼。可直接沿用食飯分賬 App 嘅 Key，或前往 <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" style="color:var(--brand-primary); font-weight:700;">openrouter.ai/keys</a> 免費建立（香港免 VPN 直連）。';
+  } else if (prov === 'gemini') {
+    keyLabel.textContent = 'Google Gemini API Key';
+    keyInput.placeholder = 'AIzaSy...（需位於支援地區）';
+    keyHint.textContent = 'API Key 只儲存於此瀏覽器本機；若於受限地區建議轉用 OpenRouter。';
+  } else {
+    keyLabel.textContent = '自訂供應商 API Key';
+    keyInput.placeholder = '輸入該平台嘅 Bearer API Key';
+    keyHint.textContent = '支援任何相容 OpenAI Chat Completions 視覺格式嘅供應商（智譜 AI、通義千問、OpenAI 等）。';
+  }
+
+  const presets = AI_MODEL_PRESETS[prov] || AI_MODEL_PRESETS.openrouter;
+  presetSelect.innerHTML =
+    presets.map((p) => `<option value="${escapeHtml(p.value)}">${escapeHtml(p.label)}</option>`).join('') +
+    '<option value="__custom__">自訂其他模型 ID（於下方手動輸入）</option>';
+
+  const effectiveModel = currentModel || presets[0].value;
+  const matched = presets.some((p) => p.value === effectiveModel);
+  presetSelect.value = matched ? effectiveModel : '__custom__';
+  modelInput.value = effectiveModel;
+}
+
+function renderSettingsView() {
+  const settings = dataService.getSettings();
+
+  // Children list & Kid read-only links
+  const listEl = document.getElementById('settings-children-list');
+  listEl.innerHTML = state.data.children
+    .map(
+      (child) => `
+        <div class="child-manage-row">
+          <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+            <span class="child-avatar-dot" style="--chip-color:${escapeHtml(child.avatar_color)}; width:30px; height:30px; font-size:0.85rem;">
+              ${escapeHtml(String(child.name).slice(0, 1))}
+            </span>
+            <div>
+              <div style="font-weight:800; font-size:0.9rem;">${escapeHtml(child.name)} <span class="tag-chip">${escapeHtml(child.current_grade)}</span></div>
+              <div class="field-hint">ID: ${escapeHtml(child.child_id)}</div>
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+            <button type="button" class="btn btn-primary btn-sm btn-copy-kid-link" data-child-id="${escapeHtml(child.child_id)}">🔗 複製唯讀連結</button>
+            <button type="button" class="btn btn-secondary btn-sm btn-edit-child" data-child-id="${escapeHtml(child.child_id)}">編輯</button>
+          </div>
+        </div>
+      `
+    )
+    .join('');
+
+  listEl.querySelectorAll('.btn-copy-kid-link').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const child = state.data.children.find((c) => c.child_id === btn.dataset.childId);
+      const link = buildKidReadOnlyLink(btn.dataset.childId);
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast(`已複製「${child?.name || ''}」專屬唯讀連結！可直接 WhatsApp 傳給小朋友`);
+      } catch (e) {
+        prompt(`請複製「${child?.name || ''}」專屬唯讀連結：`, link);
+      }
+    });
+  });
+
+  listEl.querySelectorAll('.btn-edit-child').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const child = state.data.children.find((c) => c.child_id === btn.dataset.childId);
+      if (!child) return;
+      document.getElementById('child-edit-id').value = child.child_id;
+      document.getElementById('child-name').value = child.name;
+      document.getElementById('child-grade').value = child.current_grade || 'P1';
+      document.getElementById('child-color').value = child.avatar_color || '#2563EB';
+      document.getElementById('btn-cancel-child-edit').classList.remove('hidden');
+      document.getElementById('btn-save-child').textContent = '更新小朋友檔案';
+    });
+  });
+
+  // Cloud settings
+  document.getElementById('setting-gas-url').value = settings.gasUrl || '';
+  document.getElementById('setting-passcode').value = settings.passcode || '';
+  document.getElementById('setting-remember-device').checked = Boolean(settings.rememberDevice);
+
+  const statusBox = document.getElementById('cloud-status-box');
+  if (dataService.isParentCloudReady()) {
+    statusBox.className = 'status-box ok';
+    statusBox.textContent = '已連接 Google Apps Script 雲端後端，所有成績、獎勵規則、兌換紀錄及試卷相片均會自動同步至 Google Sheets 與 Drive (Exam_Papers)。';
+  } else {
+    statusBox.className = 'status-box warn';
+    statusBox.textContent = '尚未設定 Web App URL 或家長通行碼，目前資料暫存於此瀏覽器本機。完成部署後貼上 URL 即可跨裝置同步。';
+  }
+
+  // AI settings
+  document.getElementById('setting-ai-provider').value = settings.aiProvider || 'openrouter';
+  document.getElementById('setting-ai-endpoint').value = settings.aiCustomEndpoint || '';
+  document.getElementById('setting-ai-key').value = settings.aiApiKey || '';
+  renderAiProviderFields(settings.aiProvider || 'openrouter', settings.aiModel);
+}
+
+// ==================== Modal ====================
+
+function openRecordModal(rec) {
+  state.modalRecordId = rec.record_id;
+  document.getElementById('modal-title').textContent = `${rec.subject}・${rec.exam_type}（${rec.grade}）`;
+  const delta = Number(rec.points_delta) || 0;
+  const deltaStr = delta > 0 ? `+${delta} 積分` : `${delta} 積分`;
+  document.getElementById('modal-body').innerHTML = `
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px; font-size:0.86rem;">
+      <div><strong>評估日期：</strong>${escapeHtml(rec.exam_date)}</div>
+      <div><strong>得分：</strong>${rec.score} / ${rec.max_score}（${rec.percentage}%）</div>
+      <div><strong>積分變動：</strong><span style="font-weight:800; color:${delta >= 0 ? 'var(--success)' : 'var(--danger)'};">${deltaStr}</span></div>
+      <div><strong>備註：</strong>${escapeHtml(rec.notes || '—')}</div>
+    </div>
+    ${
+      rec.image_url
+        ? `<img src="${escapeHtml(rec.image_url)}" alt="試卷原圖" class="modal-paper-img" />`
+        : '<div class="empty-state" style="padding:14px;">此筆紀錄沒有附加試卷相片</div>'
+    }
+  `;
+  document.getElementById('record-modal').classList.add('open');
+}
+
+function closeRecordModal() {
+  document.getElementById('record-modal').classList.remove('open');
+  state.modalRecordId = '';
+}
+
+// ==================== Event Bindings ====================
+
+function bindEvents() {
+  // Bottom Nav
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
+  // Sync pill click
+  document.getElementById('sync-pill')?.addEventListener('click', () => {
+    if (!state.isKidMode) syncFromCloud(false);
+  });
+
+  // Dashboard filters
+  document.getElementById('filter-grade')?.addEventListener('change', (e) => {
+    state.filterGrade = e.target.value;
+    renderDashboard();
+  });
+  document.getElementById('filter-subject')?.addEventListener('change', (e) => {
+    state.filterSubject = e.target.value;
+    renderDashboard();
+  });
+  document.getElementById('btn-quick-add-exam')?.addEventListener('click', () => {
+    resetExamForm();
+    switchView('scan');
+  });
+
+  // Modal controls
+  document.getElementById('btn-close-modal')?.addEventListener('click', closeRecordModal);
+  document.getElementById('record-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'record-modal') closeRecordModal();
+  });
+
+  if (state.isKidMode) return;
+
+  // Parent-only modal actions
+  document.getElementById('btn-modal-edit')?.addEventListener('click', () => {
+    const rec = state.data.exam_records.find((r) => r.record_id === state.modalRecordId);
+    closeRecordModal();
+    if (rec) loadRecordIntoForm(rec);
+  });
+
+  document.getElementById('btn-modal-delete')?.addEventListener('click', async () => {
+    const recId = state.modalRecordId;
+    if (!recId || !confirm('確定要刪除此筆成績紀錄？對應積分將會同步更新。')) return;
+    try {
+      await dataService.deleteExamRecord(recId);
+      state.data.exam_records = state.data.exam_records.filter((r) => r.record_id !== recId);
+      dataService.saveLocalData(state.data);
+      closeRecordModal();
+      renderAll();
+      showToast('已刪除成績紀錄');
+    } catch (err) {
+      showToast(`刪除失敗：${err.message}`, 4000);
+    }
+  });
+
+  // Scan / Exam paper inputs
+  document.getElementById('input-paper-camera')?.addEventListener('change', (e) => {
+    handlePaperFileSelected(e.target.files?.[0]);
+    e.target.value = '';
+  });
+  document.getElementById('input-paper-album')?.addEventListener('change', (e) => {
+    handlePaperFileSelected(e.target.files?.[0]);
+    e.target.value = '';
+  });
+  document.getElementById('btn-rerun-ocr')?.addEventListener('click', runAiOcrOnDraft);
+  document.getElementById('btn-clear-paper')?.addEventListener('click', () => {
+    state.draftImage = null;
+    document.getElementById('paper-preview-wrap').classList.remove('visible');
+    document.getElementById('paper-preview-img').src = '';
+    hideOcrBanner();
+  });
+  document.getElementById('btn-reset-scan')?.addEventListener('click', resetExamForm);
+
+  ['exam-score', 'exam-max-score', 'exam-subject', 'exam-type'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', updateLiveRewardPreview);
+    document.getElementById(id)?.addEventListener('change', updateLiveRewardPreview);
+  });
+
+  // Save Exam Record
+  document.getElementById('exam-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const child = getActiveChild();
+    if (!child) return;
+
+    const score = Number(document.getElementById('exam-score').value);
+    const maxScore = Number(document.getElementById('exam-max-score').value) || 100;
+    const subject = document.getElementById('exam-subject').value.trim();
+    const examType = document.getElementById('exam-type').value;
+    const grade = document.getElementById('exam-grade').value || child.current_grade;
+    const examDate = document.getElementById('exam-date').value || todayStr();
+    const notes = document.getElementById('exam-notes').value.trim();
+    const pct = calculatePercentage(score, maxScore);
+
+    const overrideRaw = document.getElementById('exam-points-override').value.trim();
+    const autoEval = evaluateReward({
+      subject,
+      examType,
+      percentage: pct,
+      rules: state.data.reward_rules,
+      passLine: dataService.getSettings().passLine || 60
+    });
+    const pointsDelta = overrideRaw !== '' ? Number(overrideRaw) : autoEval.points;
+
+    const existing = state.data.exam_records.find((r) => r.record_id === state.editingRecordId);
+    const record = {
+      record_id: state.editingRecordId || `rec_${Date.now().toString(36)}`,
+      child_id: child.child_id,
+      exam_date: examDate,
+      subject,
+      exam_type: examType,
+      grade,
+      score,
+      max_score: maxScore,
+      percentage: pct,
+      points_delta: pointsDelta,
+      image_url: existing?.image_url || '',
+      notes,
+      created_at: existing?.created_at || new Date().toISOString()
+    };
+
+    const btn = document.getElementById('btn-save-exam');
+    btn.disabled = true;
+    btn.textContent = '儲存及上傳中…';
+    try {
+      const saved = await dataService.saveExamRecord(record, state.draftImage);
+      const idx = state.data.exam_records.findIndex((r) => r.record_id === saved.record_id);
+      if (idx >= 0) state.data.exam_records[idx] = saved;
+      else state.data.exam_records.unshift(saved);
+
+      dataService.saveLocalData(state.data);
+      resetExamForm();
+      renderAll();
+      switchView('dashboard');
+      showToast(`已儲存「${subject} ${pct}%」，積分 ${pointsDelta >= 0 ? `+${pointsDelta}` : pointsDelta}！`);
+    } catch (err) {
+      showToast(`儲存失敗：${err.message}`, 4500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '💾 確認儲存成績並更新積分';
+    }
+  });
+
+  // Pass line setting
+  document.getElementById('btn-save-pass-line')?.addEventListener('click', () => {
+    const val = Math.max(1, Math.min(99, Number(document.getElementById('setting-pass-line').value) || 60));
+    dataService.saveSettings({ passLine: val });
+    renderAll();
+    showToast(`已更新合格線為 ${val}%`);
+  });
+
+  // Rule form
+  document.getElementById('rule-cat-type')?.addEventListener('change', (e) => {
+    const wrap = document.getElementById('rule-cat-value-wrap');
+    const input = document.getElementById('rule-cat-value');
+    const show = e.target.value !== 'all';
+    wrap.style.display = show ? 'flex' : 'none';
+    input.required = show;
+    if (e.target.value === 'exam_type') input.placeholder = '例如：考試、測驗、小測、默書';
+    if (e.target.value === 'subject') input.placeholder = '例如：數學、英文、中文';
+  });
+
+  document.getElementById('rule-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const catType = document.getElementById('rule-cat-type').value;
+    const catValue = catType === 'all' ? '*' : document.getElementById('rule-cat-value').value.trim();
+    const rule = {
+      rule_id: `rule_${Date.now().toString(36)}`,
+      category_type: catType,
+      category_value: catValue,
+      min_pct: Number(document.getElementById('rule-min-pct').value),
+      max_pct: Number(document.getElementById('rule-max-pct').value),
+      points: Number(document.getElementById('rule-points').value),
+      description: document.getElementById('rule-desc').value.trim()
+    };
+
+    try {
+      const saved = await dataService.saveRewardRule(rule);
+      state.data.reward_rules.push(saved);
+      dataService.saveLocalData(state.data);
+      e.target.reset();
+      document.getElementById('rule-cat-value-wrap').style.display = 'none';
+      renderRulesView();
+      showToast('已新增獎勵規則！');
+    } catch (err) {
+      showToast(`新增規則失敗：${err.message}`, 4000);
+    }
+  });
+
+  // Reward catalog item form
+  document.getElementById('reward-item-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const item = {
+      reward_id: `rw_${Date.now().toString(36)}`,
+      reward_name: document.getElementById('reward-item-name').value.trim(),
+      points_cost: Number(document.getElementById('reward-item-cost').value) || 50,
+      icon: document.getElementById('reward-item-icon').value.trim() || '🎁',
+      created_at: new Date().toISOString()
+    };
+    try {
+      const saved = await dataService.saveRewardCatalogItem(item);
+      state.data.reward_catalog.push(saved);
+      dataService.saveLocalData(state.data);
+      e.target.reset();
+      document.getElementById('reward-item-icon').value = '🎁';
+      renderRedeemView();
+      showToast('已加入獎品商店！');
+    } catch (err) {
+      showToast(`新增失敗：${err.message}`, 4000);
+    }
+  });
+
+  // Child profile form
+  document.getElementById('btn-cancel-child-edit')?.addEventListener('click', () => {
+    document.getElementById('child-form').reset();
+    document.getElementById('child-edit-id').value = '';
+    document.getElementById('btn-cancel-child-edit').classList.add('hidden');
+    document.getElementById('btn-save-child').textContent = '儲存小朋友檔案';
+  });
+
+  document.getElementById('child-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const editId = document.getElementById('child-edit-id').value.trim();
+    const existing = state.data.children.find((c) => c.child_id === editId);
+    const child = {
+      child_id: editId || `child_${Date.now().toString(36)}`,
+      name: document.getElementById('child-name').value.trim(),
+      current_grade: document.getElementById('child-grade').value,
+      avatar_color: document.getElementById('child-color').value || '#2563EB',
+      created_at: existing?.created_at || new Date().toISOString()
+    };
+    try {
+      const saved = await dataService.saveChild(child);
+      const idx = state.data.children.findIndex((c) => c.child_id === saved.child_id);
+      if (idx >= 0) state.data.children[idx] = saved;
+      else state.data.children.push(saved);
+      dataService.saveLocalData(state.data);
+      e.target.reset();
+      document.getElementById('child-edit-id').value = '';
+      document.getElementById('btn-cancel-child-edit').classList.add('hidden');
+      document.getElementById('btn-save-child').textContent = '儲存小朋友檔案';
+      renderAll();
+      showToast(`已儲存「${saved.name}」檔案！`);
+    } catch (err) {
+      showToast(`儲存失敗：${err.message}`, 4000);
+    }
+  });
+
+  // Cloud Sync settings
+  document.getElementById('btn-save-sync-settings')?.addEventListener('click', async () => {
+    dataService.saveSettings({
+      gasUrl: document.getElementById('setting-gas-url').value.trim(),
+      passcode: document.getElementById('setting-passcode').value.trim(),
+      rememberDevice: document.getElementById('setting-remember-device').checked
+    });
+    renderSettingsView();
+
+    if (!dataService.isParentCloudReady()) {
+      setSyncStatus('local', '本機模式');
+      showToast('已切換為本機模式');
+      return;
+    }
+
+    setSyncStatus('syncing', '測試連線…');
+    try {
+      const res = await dataService.ping();
+      showToast(res.message || '連線成功！正在同步雲端資料…');
+      await syncFromCloud(true);
+    } catch (err) {
+      setSyncStatus('err', '連線失敗');
+      showToast(`連線失敗：${err.message}`, 4500);
+    }
+  });
+
+  document.getElementById('btn-pull-cloud')?.addEventListener('click', () => syncFromCloud(false));
+
+  // AI settings (identical UX to lunch-split)
+  document.getElementById('setting-ai-provider')?.addEventListener('change', (e) => {
+    const nextProv = e.target.value;
+    const defaultModel = AI_MODEL_PRESETS[nextProv]?.[0]?.value || '';
+    renderAiProviderFields(nextProv, defaultModel);
+  });
+
+  document.getElementById('setting-ai-model-preset')?.addEventListener('change', (e) => {
+    if (e.target.value && e.target.value !== '__custom__') {
+      document.getElementById('setting-ai-model').value = e.target.value;
+    }
+  });
+
+  document.getElementById('setting-ai-model')?.addEventListener('input', (e) => {
+    const prov = document.getElementById('setting-ai-provider').value;
+    const presets = AI_MODEL_PRESETS[prov] || [];
+    const val = e.target.value.trim();
+    document.getElementById('setting-ai-model-preset').value = presets.some((p) => p.value === val) ? val : '__custom__';
+  });
+
+  document.getElementById('btn-save-ai-settings')?.addEventListener('click', () => {
+    dataService.saveSettings({
+      aiProvider: document.getElementById('setting-ai-provider').value,
+      aiCustomEndpoint: document.getElementById('setting-ai-endpoint').value.trim(),
+      aiApiKey: document.getElementById('setting-ai-key').value.trim(),
+      aiModel: document.getElementById('setting-ai-model').value.trim() || 'nvidia/nemotron-3.5-super-vl:free'
+    });
+    showToast('已儲存 AI 試卷識別設定！');
+  });
+
+  document.getElementById('btn-test-ai-key')?.addEventListener('click', async () => {
+    const prov = document.getElementById('setting-ai-provider').value;
+    const apiKey = document.getElementById('setting-ai-key').value.trim();
+    if (!apiKey) {
+      showToast('請先貼上 API Key');
+      return;
+    }
+    if (prov === 'openrouter') {
+      showToast('正在驗證 OpenRouter API Key…');
+      try {
+        const data = await verifyOpenRouterKey(apiKey);
+        const label = data?.label ? `（${data.label}）` : '';
+        showToast(`OpenRouter API Key 有效${label}！可以直接影卷識別`, 3500);
+      } catch (err) {
+        showToast(`OpenRouter Key 驗證失敗：${err.message}`, 4000);
+      }
+    } else {
+      showToast('已就緒！可直接去「影卷記分」上傳試卷測試識別');
+    }
+  });
+}
+
+init();
