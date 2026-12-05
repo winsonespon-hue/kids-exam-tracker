@@ -49,7 +49,8 @@ const SCHEMA = {
     'min_pct',
     'max_pct',
     'points',
-    'description'
+    'description',
+    'child_id'
   ],
   redeem_logs: ['redeem_id', 'child_id', 'redeem_date', 'reward_name', 'points_spent'],
   reward_catalog: ['reward_id', 'reward_name', 'points_cost', 'icon', 'created_at']
@@ -275,6 +276,10 @@ function ensureAllSheetsInitialized() {
       sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
       sheet.setFrozenRows(1);
       seedDefaultRows(sheetName, sheet);
+    } else if (sheet.getLastColumn() < headers.length) {
+      // 自動為舊版工作表補上新增嘅標題欄（例如 reward_rules 嘅 child_id）
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
     }
   });
 }
@@ -288,16 +293,16 @@ function seedDefaultRows(sheetName, sheet) {
     ]);
   } else if (sheetName === 'reward_rules') {
     const rules = [
-      ['rule_all_95', 'all', '*', 95, 100, 30, '特優表現獎勵（95%–100%）'],
-      ['rule_all_85', 'all', '*', 85, 94.99, 15, '優良表現獎勵（85%–94%）'],
-      ['rule_all_75', 'all', '*', 75, 84.99, 5, '良好達標獎勵（75%–84%）'],
-      ['rule_all_fail_50', 'all', '*', 50, 59.99, -10, '唔合格扣減（50%–59%）'],
-      ['rule_all_fail_0', 'all', '*', 0, 49.99, -20, '嚴重唔合格扣減（低於 50%）'],
-      ['rule_exam_90', 'exam_type', '考試', 90, 100, 50, '大考高分特別獎（90%–100%）'],
-      ['rule_exam_80', 'exam_type', '考試', 80, 89.99, 25, '大考優良獎（80%–89%）'],
-      ['rule_exam_fail', 'exam_type', '考試', 0, 59.99, -25, '大考唔合格扣減（低於 60%）']
+      ['rule_all_95', 'all', '*', 95, 100, 30, '特優表現獎勵（95%–100%）', '*'],
+      ['rule_all_85', 'all', '*', 85, 94.99, 15, '優良表現獎勵（85%–94%）', '*'],
+      ['rule_all_75', 'all', '*', 75, 84.99, 5, '良好達標獎勵（75%–84%）', '*'],
+      ['rule_all_fail_50', 'all', '*', 50, 59.99, -10, '唔合格扣減（50%–59%）', '*'],
+      ['rule_all_fail_0', 'all', '*', 0, 49.99, -20, '嚴重唔合格扣減（低於 50%）', '*'],
+      ['rule_exam_90', 'exam_type', '考試', 90, 100, 50, '大考高分特別獎（90%–100%）', '*'],
+      ['rule_exam_80', 'exam_type', '考試', 80, 89.99, 25, '大考優良獎（80%–89%）', '*'],
+      ['rule_exam_fail', 'exam_type', '考試', 0, 59.99, -25, '大考唔合格扣減（低於 60%）', '*']
     ];
-    sheet.getRange(2, 1, rules.length, 7).setValues(rules);
+    sheet.getRange(2, 1, rules.length, 8).setValues(rules);
   } else if (sheetName === 'reward_catalog') {
     const items = [
       ['rw_movie', '週末睇戲 / 揀一套戲睇', 100, '🎬', now],

@@ -45,6 +45,7 @@ export function createDefaultRules() {
   return [
     {
       rule_id: 'rule_all_95',
+      child_id: '*',
       category_type: 'all',
       category_value: '*',
       min_pct: 95,
@@ -54,6 +55,7 @@ export function createDefaultRules() {
     },
     {
       rule_id: 'rule_all_85',
+      child_id: '*',
       category_type: 'all',
       category_value: '*',
       min_pct: 85,
@@ -63,6 +65,7 @@ export function createDefaultRules() {
     },
     {
       rule_id: 'rule_all_75',
+      child_id: '*',
       category_type: 'all',
       category_value: '*',
       min_pct: 75,
@@ -72,6 +75,7 @@ export function createDefaultRules() {
     },
     {
       rule_id: 'rule_all_fail_50',
+      child_id: '*',
       category_type: 'all',
       category_value: '*',
       min_pct: 50,
@@ -81,6 +85,7 @@ export function createDefaultRules() {
     },
     {
       rule_id: 'rule_all_fail_0',
+      child_id: '*',
       category_type: 'all',
       category_value: '*',
       min_pct: 0,
@@ -90,6 +95,7 @@ export function createDefaultRules() {
     },
     {
       rule_id: 'rule_exam_90',
+      child_id: '*',
       category_type: 'exam_type',
       category_value: '考試',
       min_pct: 90,
@@ -99,6 +105,7 @@ export function createDefaultRules() {
     },
     {
       rule_id: 'rule_exam_80',
+      child_id: '*',
       category_type: 'exam_type',
       category_value: '考試',
       min_pct: 80,
@@ -108,6 +115,7 @@ export function createDefaultRules() {
     },
     {
       rule_id: 'rule_exam_fail',
+      child_id: '*',
       category_type: 'exam_type',
       category_value: '考試',
       min_pct: 0,
@@ -116,6 +124,11 @@ export function createDefaultRules() {
       description: '大考唔合格扣減（低於 60%）'
     }
   ];
+}
+
+export function isSharedRule(rule) {
+  const cid = String(rule?.child_id || '').trim();
+  return !cid || cid === '*' || cid === 'all';
 }
 
 export function calculatePercentage(score, maxScore) {
@@ -135,41 +148,52 @@ function matchesRange(pct, minPct, maxPct) {
 }
 
 /**
- * 根據科目、評估類型與百分比計算積分變動
+ * 根據小朋友、科目、評估類型與百分比計算積分變動
+ * 優先順序：該小朋友專屬規則（特定科目 > 評估類型 > 通用） ＞ 全部小朋友共用規則（特定科目 > 評估類型 > 通用）
  * @returns {{ points: number, matchedRule: object | null, isPass: boolean, reason: string }}
  */
-export function evaluateReward({ subject, examType, percentage, rules = [], passLine = DEFAULT_PASS_LINE }) {
+export function evaluateReward({ childId = '', subject, examType, percentage, rules = [], passLine = DEFAULT_PASS_LINE }) {
   const pct = Number(percentage);
   const safePct = Number.isFinite(pct) ? pct : 0;
   const isPass = safePct >= Number(passLine);
 
+  const normalizedChild = String(childId || '').trim();
   const normalizedSubject = String(subject || '').trim();
   const normalizedType = String(examType || '').trim();
 
   const findInBucket = (bucket) => {
-    // 優先匹配區間較精細（寬度較細）嘅規則
     const sorted = [...bucket].sort((a, b) => (a.max_pct - a.min_pct) - (b.max_pct - b.min_pct));
     return sorted.find((r) => matchesRange(safePct, r.min_pct, r.max_pct)) || null;
   };
 
-  // 1. 特定科目規則
-  const subjectRules = rules.filter(
-    (r) => r.category_type === 'subject' && String(r.category_value || '').trim() === normalizedSubject
-  );
-  let matched = findInBucket(subjectRules);
+  const matchScope = (scopedRules) => {
+    const subjectRules = scopedRules.filter(
+      (r) => r.category_type === 'subject' && String(r.category_value || '').trim() === normalizedSubject
+    );
+    let m = findInBucket(subjectRules);
+    if (m) return m;
 
-  // 2. 特定評估類型規則
-  if (!matched) {
-    const typeRules = rules.filter(
+    const typeRules = scopedRules.filter(
       (r) => r.category_type === 'exam_type' && String(r.category_value || '').trim() === normalizedType
     );
-    matched = findInBucket(typeRules);
+    m = findInBucket(typeRules);
+    if (m) return m;
+
+    const allRules = scopedRules.filter((r) => r.category_type === 'all');
+    return findInBucket(allRules);
+  };
+
+  // 1. 優先匹配該小朋友專屬規則
+  let matched = null;
+  if (normalizedChild) {
+    const childSpecificRules = rules.filter((r) => String(r.child_id || '').trim() === normalizedChild);
+    matched = matchScope(childSpecificRules);
   }
 
-  // 3. 全域通用規則
+  // 2. 若該小朋友沒有專屬匹配規則，則套用全部小朋友共用規則
   if (!matched) {
-    const allRules = rules.filter((r) => r.category_type === 'all');
-    matched = findInBucket(allRules);
+    const sharedRules = rules.filter((r) => isSharedRule(r));
+    matched = matchScope(sharedRules);
   }
 
   if (matched) {
@@ -182,7 +206,6 @@ export function evaluateReward({ subject, examType, percentage, rules = [], pass
     };
   }
 
-  // 沒有匹配規則時：合格得 0 分；唔合格提醒未設扣減規則
   return {
     points: 0,
     matchedRule: null,
@@ -191,7 +214,8 @@ export function evaluateReward({ subject, examType, percentage, rules = [], pass
   };
 }
 
-export function formatRuleLabel(rule) {
+export function formatRuleLabel(rule, childName = '') {
+  const owner = isSharedRule(rule) ? '全部共用' : `${childName || rule.child_id} 專屬`;
   const scope =
     rule.category_type === 'subject'
       ? `科目：${rule.category_value}`
@@ -199,7 +223,7 @@ export function formatRuleLabel(rule) {
         ? `類型：${rule.category_value}`
         : '所有科目通用';
   const sign = Number(rule.points) >= 0 ? `+${rule.points}` : `${rule.points}`;
-  return `${scope}（${rule.min_pct}%–${Math.floor(rule.max_pct)}%）→ ${sign} 分`;
+  return `${owner}・${scope}（${rule.min_pct}%–${Math.floor(rule.max_pct)}%）→ ${sign} 分`;
 }
 
 /**

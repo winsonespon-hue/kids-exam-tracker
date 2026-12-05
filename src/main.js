@@ -17,7 +17,8 @@ import {
   calculatePercentage,
   computeChildPointsSummary,
   evaluateReward,
-  formatRuleLabel
+  formatRuleLabel,
+  isSharedRule
 } from './utils/rewardEngine.js';
 import { renderTrendChart } from './utils/chartRenderer.js';
 
@@ -468,7 +469,9 @@ function updateLiveRewardPreview() {
 
   const pct = calculatePercentage(scoreVal, maxVal);
   const passLine = dataService.getSettings().passLine || 60;
+  const activeChild = getActiveChild();
   const res = evaluateReward({
+    childId: activeChild?.child_id || '',
     subject,
     examType,
     percentage: pct,
@@ -567,11 +570,26 @@ async function runAiOcrOnDraft() {
 
 // ==================== Rules View (Parent Only) ====================
 
+function populateRuleChildSelect(selectedValue = null) {
+  const sel = document.getElementById('rule-child-id');
+  if (!sel) return;
+  const active = getActiveChild();
+  const options = [
+    ...state.data.children.map(
+      (c) => `<option value="${escapeHtml(c.child_id)}">${escapeHtml(c.name)}（${escapeHtml(c.current_grade)}）專屬</option>`
+    ),
+    `<option value="*">全部小朋友共用（預設）</option>`
+  ];
+  sel.innerHTML = options.join('');
+  sel.value = selectedValue !== null ? selectedValue : active?.child_id || '*';
+}
+
 function resetRuleForm() {
   const form = document.getElementById('rule-form');
   if (form) form.reset();
   const editInput = document.getElementById('rule-edit-id');
   if (editInput) editInput.value = '';
+  populateRuleChildSelect();
   const wrap = document.getElementById('rule-cat-value-wrap');
   const valInput = document.getElementById('rule-cat-value');
   if (wrap) wrap.style.display = 'none';
@@ -585,6 +603,7 @@ function resetRuleForm() {
 
 function loadRuleIntoForm(rule) {
   document.getElementById('rule-edit-id').value = rule.rule_id;
+  populateRuleChildSelect(isSharedRule(rule) ? '*' : rule.child_id);
   const catSelect = document.getElementById('rule-cat-type');
   catSelect.value = rule.category_type || 'all';
   const wrap = document.getElementById('rule-cat-value-wrap');
@@ -608,26 +627,56 @@ function renderRulesView() {
   const settings = dataService.getSettings();
   document.getElementById('setting-pass-line').value = settings.passLine || 60;
 
+  const activeChild = getActiveChild();
+  const isEditing = Boolean(document.getElementById('rule-edit-id')?.value);
+  if (!isEditing) {
+    populateRuleChildSelect();
+  }
+
+  const titleEl = document.getElementById('rules-list-title');
+  const subEl = document.getElementById('rules-list-subtitle');
+  if (activeChild && titleEl && subEl) {
+    titleEl.textContent = `📋 ${activeChild.name} 適用嘅獎勵與扣減規則`;
+    subEl.textContent = `切換頂部小朋友即可各自設定不同規則；「${activeChild.name} 專屬」會優先於「全部共用」`;
+  }
+
   const container = document.getElementById('rules-list-container');
-  const rules = [...(state.data.reward_rules || [])];
+  // 顯示目前小朋友嘅專屬規則 + 全部共用規則
+  const rules = (state.data.reward_rules || []).filter(
+    (r) => !activeChild || String(r.child_id || '').trim() === activeChild.child_id || isSharedRule(r)
+  );
   if (rules.length === 0) {
     container.innerHTML = '<div class="empty-state">暫時未有獎勵規則，請於上方新增。</div>';
     return;
   }
 
-  // 按分類排序：subject -> exam_type -> all，再按 min_pct 降序
-  const order = { subject: 1, exam_type: 2, all: 3 };
-  rules.sort((a, b) => (order[a.category_type] || 9) - (order[b.category_type] || 9) || Number(b.min_pct) - Number(a.min_pct));
+  // 排序：目前小朋友專屬規則優先 -> 全部共用；同層再按 subject -> exam_type -> all，min_pct 降序
+  const catOrder = { subject: 1, exam_type: 2, all: 3 };
+  rules.sort((a, b) => {
+    const aOwn = !isSharedRule(a) ? 0 : 1;
+    const bOwn = !isSharedRule(b) ? 0 : 1;
+    if (aOwn !== bOwn) return aOwn - bOwn;
+    return (catOrder[a.category_type] || 9) - (catOrder[b.category_type] || 9) || Number(b.min_pct) - Number(a.min_pct);
+  });
+
+  const childMap = new Map(state.data.children.map((c) => [c.child_id, c]));
 
   container.innerHTML = rules
     .map((rule) => {
       const pts = Number(rule.points) || 0;
       const badgeClass = pts > 0 ? 'pos' : pts < 0 ? 'neg' : 'zero';
+      const ownerChild = !isSharedRule(rule) ? childMap.get(rule.child_id) : null;
+      const ownerBadge = ownerChild
+        ? `<span class="tag-chip" style="background:${escapeHtml(ownerChild.avatar_color)}20; color:${escapeHtml(ownerChild.avatar_color)};">${escapeHtml(ownerChild.name)}專屬</span>`
+        : `<span class="tag-chip">全部共用</span>`;
       return `
         <div class="rule-row">
           <div class="rule-info">
-            <div class="rule-title">${escapeHtml(rule.description || formatRuleLabel(rule))}</div>
-            <div class="rule-sub">${escapeHtml(formatRuleLabel(rule))}</div>
+            <div class="rule-title" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              ${ownerBadge}
+              <span>${escapeHtml(rule.description || formatRuleLabel(rule, ownerChild?.name))}</span>
+            </div>
+            <div class="rule-sub">${escapeHtml(formatRuleLabel(rule, ownerChild?.name))}</div>
           </div>
           <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
             <span class="points-badge ${badgeClass}">${pts > 0 ? `+${pts}` : pts}分</span>
@@ -1026,6 +1075,7 @@ function bindEvents() {
 
     const overrideRaw = document.getElementById('exam-points-override').value.trim();
     const autoEval = evaluateReward({
+      childId: child.child_id,
       subject,
       examType,
       percentage: pct,
@@ -1097,10 +1147,12 @@ function bindEvents() {
   document.getElementById('rule-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const editId = document.getElementById('rule-edit-id').value.trim();
+    const childId = document.getElementById('rule-child-id').value || '*';
     const catType = document.getElementById('rule-cat-type').value;
     const catValue = catType === 'all' ? '*' : document.getElementById('rule-cat-value').value.trim();
     const rule = {
       rule_id: editId || `rule_${Date.now().toString(36)}`,
+      child_id: childId,
       category_type: catType,
       category_value: catValue,
       min_pct: Number(document.getElementById('rule-min-pct').value),

@@ -234,6 +234,10 @@
           <form id="rule-form">
             <input type="hidden" id="rule-edit-id" />
             <div class="form-grid">
+              <div class="field full">
+                <label for="rule-child-id">適用小朋友</label>
+                <select id="rule-child-id" class="input"></select>
+              </div>
               <div class="field">
                 <label for="rule-cat-type">適用分類</label>
                 <select id="rule-cat-type" class="input">
@@ -272,7 +276,10 @@
 
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">📋 現有分類獎勵與扣減規則</h2>
+            <div>
+              <h2 id="rules-list-title" class="card-title">📋 現有分類獎勵與扣減規則</h2>
+              <p id="rules-list-subtitle" class="card-subtitle">該小朋友嘅專屬規則會優先於「全部共用」規則</p>
+            </div>
           </div>
           <div id="rules-list-container"></div>
         </div>
