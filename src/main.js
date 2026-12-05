@@ -567,6 +567,43 @@ async function runAiOcrOnDraft() {
 
 // ==================== Rules View (Parent Only) ====================
 
+function resetRuleForm() {
+  const form = document.getElementById('rule-form');
+  if (form) form.reset();
+  const editInput = document.getElementById('rule-edit-id');
+  if (editInput) editInput.value = '';
+  const wrap = document.getElementById('rule-cat-value-wrap');
+  const valInput = document.getElementById('rule-cat-value');
+  if (wrap) wrap.style.display = 'none';
+  if (valInput) valInput.required = false;
+  const titleEl = document.getElementById('rule-form-title');
+  if (titleEl) titleEl.textContent = '➕ 新增獎勵 / 唔合格扣減規則';
+  const saveBtn = document.getElementById('btn-save-rule');
+  if (saveBtn) saveBtn.textContent = '新增規則';
+  document.getElementById('btn-cancel-rule-edit')?.classList.add('hidden');
+}
+
+function loadRuleIntoForm(rule) {
+  document.getElementById('rule-edit-id').value = rule.rule_id;
+  const catSelect = document.getElementById('rule-cat-type');
+  catSelect.value = rule.category_type || 'all';
+  const wrap = document.getElementById('rule-cat-value-wrap');
+  const valInput = document.getElementById('rule-cat-value');
+  const showVal = catSelect.value !== 'all';
+  wrap.style.display = showVal ? 'flex' : 'none';
+  valInput.required = showVal;
+  valInput.value = showVal ? rule.category_value || '' : '';
+  document.getElementById('rule-min-pct').value = rule.min_pct;
+  document.getElementById('rule-max-pct').value = rule.max_pct;
+  document.getElementById('rule-points').value = rule.points;
+  document.getElementById('rule-desc').value = rule.description || '';
+
+  document.getElementById('rule-form-title').textContent = '✏️ 修改獎勵 / 扣減規則';
+  document.getElementById('btn-save-rule').textContent = '儲存修改';
+  document.getElementById('btn-cancel-rule-edit')?.classList.remove('hidden');
+  document.getElementById('rule-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 function renderRulesView() {
   const settings = dataService.getSettings();
   document.getElementById('setting-pass-line').value = settings.passLine || 60;
@@ -592,14 +629,22 @@ function renderRulesView() {
             <div class="rule-title">${escapeHtml(rule.description || formatRuleLabel(rule))}</div>
             <div class="rule-sub">${escapeHtml(formatRuleLabel(rule))}</div>
           </div>
-          <div style="display:flex; align-items:center; gap:8px;">
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
             <span class="points-badge ${badgeClass}">${pts > 0 ? `+${pts}` : pts}分</span>
+            <button type="button" class="btn btn-secondary btn-sm btn-edit-rule" data-rule-id="${escapeHtml(rule.rule_id)}">編輯</button>
             <button type="button" class="btn btn-danger btn-sm btn-del-rule" data-rule-id="${escapeHtml(rule.rule_id)}">刪除</button>
           </div>
         </div>
       `;
     })
     .join('');
+
+  container.querySelectorAll('.btn-edit-rule').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rule = state.data.reward_rules.find((r) => r.rule_id === btn.dataset.ruleId);
+      if (rule) loadRuleIntoForm(rule);
+    });
+  });
 
   container.querySelectorAll('.btn-del-rule').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -609,6 +654,9 @@ function renderRulesView() {
         await dataService.deleteRewardRule(ruleId);
         state.data.reward_rules = state.data.reward_rules.filter((r) => r.rule_id !== ruleId);
         dataService.saveLocalData(state.data);
+        if (document.getElementById('rule-edit-id')?.value === ruleId) {
+          resetRuleForm();
+        }
         renderRulesView();
         showToast('已刪除規則');
       } catch (err) {
@@ -1044,12 +1092,15 @@ function bindEvents() {
     if (e.target.value === 'subject') input.placeholder = '例如：數學、英文、中文';
   });
 
+  document.getElementById('btn-cancel-rule-edit')?.addEventListener('click', resetRuleForm);
+
   document.getElementById('rule-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const editId = document.getElementById('rule-edit-id').value.trim();
     const catType = document.getElementById('rule-cat-type').value;
     const catValue = catType === 'all' ? '*' : document.getElementById('rule-cat-value').value.trim();
     const rule = {
-      rule_id: `rule_${Date.now().toString(36)}`,
+      rule_id: editId || `rule_${Date.now().toString(36)}`,
       category_type: catType,
       category_value: catValue,
       min_pct: Number(document.getElementById('rule-min-pct').value),
@@ -1060,14 +1111,17 @@ function bindEvents() {
 
     try {
       const saved = await dataService.saveRewardRule(rule);
-      state.data.reward_rules.push(saved);
+      const idx = state.data.reward_rules.findIndex((r) => r.rule_id === saved.rule_id);
+      if (idx >= 0) state.data.reward_rules[idx] = saved;
+      else state.data.reward_rules.push(saved);
+
       dataService.saveLocalData(state.data);
-      e.target.reset();
-      document.getElementById('rule-cat-value-wrap').style.display = 'none';
+      resetRuleForm();
       renderRulesView();
-      showToast('已新增獎勵規則！');
+      updateLiveRewardPreview();
+      showToast(editId ? '已更新獎勵規則！' : '已新增獎勵規則！');
     } catch (err) {
-      showToast(`新增規則失敗：${err.message}`, 4000);
+      showToast(`${editId ? '更新' : '新增'}規則失敗：${err.message}`, 4000);
     }
   });
 
