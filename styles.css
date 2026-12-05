@@ -352,9 +352,16 @@ body {
 .goal-progress-head {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 10px;
   font-size: 0.76rem;
   font-weight: 700;
   margin-bottom: 6px;
+}
+
+#goal-progress-pct {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .progress-track {
@@ -513,6 +520,8 @@ body {
   font-weight: 800;
   padding: 3px 9px;
   border-radius: var(--radius-pill);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .points-badge.pos {
@@ -705,6 +714,8 @@ textarea.input {
   font-weight: 700;
   font-family: inherit;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.15s ease;
 }
 

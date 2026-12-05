@@ -33,13 +33,14 @@ export function renderTrendChart(container, records = [], { passLine = 60, accen
 
   const width = 460;
   const height = 210;
-  const pad = { top: 22, right: 20, bottom: 36, left: 38 };
+  const pad = { top: 24, right: 24, bottom: 36, left: 42 };
   const innerW = width - pad.left - pad.right;
   const innerH = height - pad.top - pad.bottom;
+  const xInset = 18;
 
   const xAt = (idx) => {
     if (sorted.length === 1) return pad.left + innerW / 2;
-    return pad.left + (idx / (sorted.length - 1)) * innerW;
+    return pad.left + xInset + (idx / (sorted.length - 1)) * (innerW - xInset * 2);
   };
   const yAt = (pct) => {
     const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
