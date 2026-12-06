@@ -588,7 +588,10 @@ function resetRuleForm() {
   const form = document.getElementById('rule-form');
   if (form) form.reset();
   const editInput = document.getElementById('rule-edit-id');
-  if (editInput) editInput.value = '';
+  if (editInput) {
+    editInput.value = '';
+    delete editInput.dataset.sourceSharedId;
+  }
   populateRuleChildSelect();
   const wrap = document.getElementById('rule-cat-value-wrap');
   const valInput = document.getElementById('rule-cat-value');
@@ -602,8 +605,21 @@ function resetRuleForm() {
 }
 
 function loadRuleIntoForm(rule) {
-  document.getElementById('rule-edit-id').value = rule.rule_id;
-  populateRuleChildSelect(isSharedRule(rule) ? '*' : rule.child_id);
+  const activeChild = getActiveChild();
+  const editInput = document.getElementById('rule-edit-id');
+  const editingSharedForActiveChild = isSharedRule(rule) && Boolean(activeChild);
+
+  if (editingSharedForActiveChild) {
+    // 點擊「全部共用」規則編輯時，預設只為目前小朋友建立專屬副本，唔會改動其他小朋友！
+    editInput.value = '';
+    editInput.dataset.sourceSharedId = rule.rule_id;
+    populateRuleChildSelect(activeChild.child_id);
+  } else {
+    editInput.value = rule.rule_id;
+    delete editInput.dataset.sourceSharedId;
+    populateRuleChildSelect(isSharedRule(rule) ? '*' : rule.child_id);
+  }
+
   const catSelect = document.getElementById('rule-cat-type');
   catSelect.value = rule.category_type || 'all';
   const wrap = document.getElementById('rule-cat-value-wrap');
@@ -617,10 +633,19 @@ function loadRuleIntoForm(rule) {
   document.getElementById('rule-points').value = rule.points;
   document.getElementById('rule-desc').value = rule.description || '';
 
-  document.getElementById('rule-form-title').textContent = '✏️ 修改獎勵 / 扣減規則';
-  document.getElementById('btn-save-rule').textContent = '儲存修改';
+  if (editingSharedForActiveChild) {
+    document.getElementById('rule-form-title').textContent = `✏️ 為「${activeChild.name}」自訂此規則（唔影響其他人）`;
+    document.getElementById('btn-save-rule').textContent = `儲存為 ${activeChild.name} 專屬規則`;
+  } else {
+    document.getElementById('rule-form-title').textContent = '✏️ 修改獎勵 / 扣減規則';
+    document.getElementById('btn-save-rule').textContent = '儲存修改';
+  }
   document.getElementById('btn-cancel-rule-edit')?.classList.remove('hidden');
   document.getElementById('rule-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function ruleSignature(r) {
+  return `${r.category_type || 'all'}|${String(r.category_value || '*').trim()}|${Number(r.min_pct)}|${Number(r.max_pct)}`;
 }
 
 function renderRulesView() {
@@ -628,7 +653,8 @@ function renderRulesView() {
   document.getElementById('setting-pass-line').value = settings.passLine || 60;
 
   const activeChild = getActiveChild();
-  const isEditing = Boolean(document.getElementById('rule-edit-id')?.value);
+  const editInput = document.getElementById('rule-edit-id');
+  const isEditing = Boolean(editInput?.value || editInput?.dataset.sourceSharedId);
   if (!isEditing) {
     populateRuleChildSelect();
   }
@@ -637,14 +663,20 @@ function renderRulesView() {
   const subEl = document.getElementById('rules-list-subtitle');
   if (activeChild && titleEl && subEl) {
     titleEl.textContent = `📋 ${activeChild.name} 適用嘅獎勵與扣減規則`;
-    subEl.textContent = `切換頂部小朋友即可各自設定不同規則；「${activeChild.name} 專屬」會優先於「全部共用」`;
+    subEl.textContent = `點選任何規則按「編輯」只會修改 ${activeChild.name} 專屬規則，唔會影響其他小朋友`;
   }
 
   const container = document.getElementById('rules-list-container');
-  // 顯示目前小朋友嘅專屬規則 + 全部共用規則
-  const rules = (state.data.reward_rules || []).filter(
-    (r) => !activeChild || String(r.child_id || '').trim() === activeChild.child_id || isSharedRule(r)
+  const ownRules = (state.data.reward_rules || []).filter(
+    (r) => activeChild && String(r.child_id || '').trim() === activeChild.child_id
   );
+  const ownSignatures = new Set(ownRules.map(ruleSignature));
+  // 隱藏已被該小朋友專屬規則覆寫嘅同區間「全部共用」規則，避免畫面重複混亂
+  const sharedRules = (state.data.reward_rules || []).filter(
+    (r) => isSharedRule(r) && !ownSignatures.has(ruleSignature(r))
+  );
+  const rules = [...ownRules, ...sharedRules];
+
   if (rules.length === 0) {
     container.innerHTML = '<div class="empty-state">暫時未有獎勵規則，請於上方新增。</div>';
     return;
@@ -668,7 +700,7 @@ function renderRulesView() {
       const ownerChild = !isSharedRule(rule) ? childMap.get(rule.child_id) : null;
       const ownerBadge = ownerChild
         ? `<span class="tag-chip" style="background:${escapeHtml(ownerChild.avatar_color)}20; color:${escapeHtml(ownerChild.avatar_color)};">${escapeHtml(ownerChild.name)}專屬</span>`
-        : `<span class="tag-chip">全部共用</span>`;
+        : `<span class="tag-chip">預設共用</span>`;
       return `
         <div class="rule-row">
           <div class="rule-info">
@@ -1146,8 +1178,11 @@ function bindEvents() {
 
   document.getElementById('rule-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const editId = document.getElementById('rule-edit-id').value.trim();
+    const editInput = document.getElementById('rule-edit-id');
     const childId = document.getElementById('rule-child-id').value || '*';
+    const sourceSharedId = editInput.dataset.sourceSharedId || '';
+    // 若原本係「共用規則」且用戶手動改返揀「全部共用(*)」，先會覆蓋原共用規則；否則建立專屬新規則
+    const editId = editInput.value.trim() || (sourceSharedId && childId === '*' ? sourceSharedId : '');
     const catType = document.getElementById('rule-cat-type').value;
     const catValue = catType === 'all' ? '*' : document.getElementById('rule-cat-value').value.trim();
     const rule = {
