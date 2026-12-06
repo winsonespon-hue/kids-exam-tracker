@@ -16,9 +16,11 @@ import {
   GRADE_OPTIONS,
   calculatePercentage,
   computeChildPointsSummary,
+  encodeRuleCategory,
   evaluateReward,
   formatRuleLabel,
-  isSharedRule
+  isSharedRule,
+  parseRuleCategory
 } from './utils/rewardEngine.js';
 import { renderTrendChart } from './utils/chartRenderer.js';
 
@@ -593,10 +595,10 @@ function resetRuleForm() {
     delete editInput.dataset.sourceSharedId;
   }
   populateRuleChildSelect();
-  const wrap = document.getElementById('rule-cat-value-wrap');
-  const valInput = document.getElementById('rule-cat-value');
-  if (wrap) wrap.style.display = 'none';
-  if (valInput) valInput.required = false;
+  const subjInput = document.getElementById('rule-subject');
+  const typeSelect = document.getElementById('rule-exam-type');
+  if (subjInput) subjInput.value = '';
+  if (typeSelect) typeSelect.value = '';
   const titleEl = document.getElementById('rule-form-title');
   if (titleEl) titleEl.textContent = '➕ 新增獎勵 / 唔合格扣減規則';
   const saveBtn = document.getElementById('btn-save-rule');
@@ -620,14 +622,9 @@ function loadRuleIntoForm(rule) {
     populateRuleChildSelect(isSharedRule(rule) ? '*' : rule.child_id);
   }
 
-  const catSelect = document.getElementById('rule-cat-type');
-  catSelect.value = rule.category_type || 'all';
-  const wrap = document.getElementById('rule-cat-value-wrap');
-  const valInput = document.getElementById('rule-cat-value');
-  const showVal = catSelect.value !== 'all';
-  wrap.style.display = showVal ? 'flex' : 'none';
-  valInput.required = showVal;
-  valInput.value = showVal ? rule.category_value || '' : '';
+  const parsed = parseRuleCategory(rule);
+  document.getElementById('rule-subject').value = parsed.subject || '';
+  document.getElementById('rule-exam-type').value = parsed.examType || '';
   document.getElementById('rule-min-pct').value = rule.min_pct;
   document.getElementById('rule-max-pct').value = rule.max_pct;
   document.getElementById('rule-points').value = rule.points;
@@ -645,7 +642,8 @@ function loadRuleIntoForm(rule) {
 }
 
 function ruleSignature(r) {
-  return `${r.category_type || 'all'}|${String(r.category_value || '*').trim()}|${Number(r.min_pct)}|${Number(r.max_pct)}`;
+  const { subject, examType } = parseRuleCategory(r);
+  return `${subject}|${examType}|${Number(r.min_pct)}|${Number(r.max_pct)}`;
 }
 
 function renderRulesView() {
@@ -682,13 +680,13 @@ function renderRulesView() {
     return;
   }
 
-  // 排序：目前小朋友專屬規則優先 -> 全部共用；同層再按 subject -> exam_type -> all，min_pct 降序
-  const catOrder = { subject: 1, exam_type: 2, all: 3 };
+  // 排序：目前小朋友專屬規則優先 -> 全部共用；同層再按 both -> subject -> exam_type -> all，min_pct 降序
+  const catOrder = { both: 0, subject: 1, exam_type: 2, all: 3 };
   rules.sort((a, b) => {
     const aOwn = !isSharedRule(a) ? 0 : 1;
     const bOwn = !isSharedRule(b) ? 0 : 1;
     if (aOwn !== bOwn) return aOwn - bOwn;
-    return (catOrder[a.category_type] || 9) - (catOrder[b.category_type] || 9) || Number(b.min_pct) - Number(a.min_pct);
+    return (catOrder[a.category_type] ?? 9) - (catOrder[b.category_type] ?? 9) || Number(b.min_pct) - Number(a.min_pct);
   });
 
   const childMap = new Map(state.data.children.map((c) => [c.child_id, c]));
@@ -1164,16 +1162,6 @@ function bindEvents() {
   });
 
   // Rule form
-  document.getElementById('rule-cat-type')?.addEventListener('change', (e) => {
-    const wrap = document.getElementById('rule-cat-value-wrap');
-    const input = document.getElementById('rule-cat-value');
-    const show = e.target.value !== 'all';
-    wrap.style.display = show ? 'flex' : 'none';
-    input.required = show;
-    if (e.target.value === 'exam_type') input.placeholder = '例如：考試、測驗、小測、默書';
-    if (e.target.value === 'subject') input.placeholder = '例如：數學、英文、中文';
-  });
-
   document.getElementById('btn-cancel-rule-edit')?.addEventListener('click', resetRuleForm);
 
   document.getElementById('rule-form')?.addEventListener('submit', async (e) => {
@@ -1183,13 +1171,14 @@ function bindEvents() {
     const sourceSharedId = editInput.dataset.sourceSharedId || '';
     // 若原本係「共用規則」且用戶手動改返揀「全部共用(*)」，先會覆蓋原共用規則；否則建立專屬新規則
     const editId = editInput.value.trim() || (sourceSharedId && childId === '*' ? sourceSharedId : '');
-    const catType = document.getElementById('rule-cat-type').value;
-    const catValue = catType === 'all' ? '*' : document.getElementById('rule-cat-value').value.trim();
+    const subjectVal = document.getElementById('rule-subject').value.trim();
+    const examTypeVal = document.getElementById('rule-exam-type').value.trim();
+    const { category_type, category_value } = encodeRuleCategory(subjectVal, examTypeVal);
     const rule = {
       rule_id: editId || `rule_${Date.now().toString(36)}`,
       child_id: childId,
-      category_type: catType,
-      category_value: catValue,
+      category_type,
+      category_value,
       min_pct: Number(document.getElementById('rule-min-pct').value),
       max_pct: Number(document.getElementById('rule-max-pct').value),
       points: Number(document.getElementById('rule-points').value),

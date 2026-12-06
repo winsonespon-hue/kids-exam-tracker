@@ -228,7 +228,7 @@
           <div class="card-header">
             <div>
               <h2 id="rule-form-title" class="card-title">➕ 新增獎勵 / 唔合格扣減規則</h2>
-              <p class="card-subtitle">優先權：特定科目 ＞ 特定評估類型 ＞ 所有科目通用</p>
+              <p class="card-subtitle">優先權：特定科目＋類型 ＞ 特定科目 ＞ 特定類型 ＞ 通用（兩者留空即通用）</p>
             </div>
           </div>
           <form id="rule-form">
@@ -239,16 +239,18 @@
                 <select id="rule-child-id" class="input"></select>
               </div>
               <div class="field">
-                <label for="rule-cat-type">適用分類</label>
-                <select id="rule-cat-type" class="input">
-                  <option value="all">所有科目通用</option>
-                  <option value="exam_type">按評估類型（如考試/默書）</option>
-                  <option value="subject">按特定科目（如數學/英文）</option>
-                </select>
+                <label for="rule-subject">指定科目（留空＝全部科目）</label>
+                <input id="rule-subject" list="subject-datalist" type="text" class="input" placeholder="例如：數學（留空即不限）" />
               </div>
-              <div class="field" id="rule-cat-value-wrap" style="display:none;">
-                <label for="rule-cat-value">指定名稱</label>
-                <input id="rule-cat-value" type="text" class="input" placeholder="例如：考試 或 數學" />
+              <div class="field">
+                <label for="rule-exam-type">指定評估類型（可同時選）</label>
+                <select id="rule-exam-type" class="input">
+                  <option value="">全部類型（不限）</option>
+                  <option value="默書">默書 (Dictation)</option>
+                  <option value="小測">小測 (Quiz)</option>
+                  <option value="測驗">測驗 (Test)</option>
+                  <option value="考試">考試 (Exam)</option>
+                </select>
               </div>
               <div class="field">
                 <label for="rule-min-pct">最低百分比 (%)</label>

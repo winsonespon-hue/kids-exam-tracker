@@ -131,6 +131,31 @@ export function isSharedRule(rule) {
   return !cid || cid === '*' || cid === 'all';
 }
 
+export function parseRuleCategory(rule) {
+  const type = String(rule?.category_type || 'all').trim();
+  const val = String(rule?.category_value || '').trim();
+  if (type === 'both') {
+    const [subj = '', exType = ''] = val.split('|').map((s) => s.trim());
+    return { subject: subj === '*' ? '' : subj, examType: exType === '*' ? '' : exType };
+  }
+  if (type === 'subject') {
+    return { subject: val === '*' ? '' : val, examType: '' };
+  }
+  if (type === 'exam_type') {
+    return { subject: '', examType: val === '*' ? '' : val };
+  }
+  return { subject: '', examType: '' };
+}
+
+export function encodeRuleCategory(subject, examType) {
+  const s = String(subject || '').trim();
+  const t = String(examType || '').trim();
+  if (s && t) return { category_type: 'both', category_value: `${s}|${t}` };
+  if (s) return { category_type: 'subject', category_value: s };
+  if (t) return { category_type: 'exam_type', category_value: t };
+  return { category_type: 'all', category_value: '*' };
+}
+
 export function calculatePercentage(score, maxScore) {
   const s = Number(score);
   const m = Number(maxScore);
@@ -149,7 +174,9 @@ function matchesRange(pct, minPct, maxPct) {
 
 /**
  * 根據小朋友、科目、評估類型與百分比計算積分變動
- * 優先順序：該小朋友專屬規則（特定科目 > 評估類型 > 通用） ＞ 全部小朋友共用規則（特定科目 > 評估類型 > 通用）
+ * 優先順序（由最精準到通用）：
+ * 1. 該小朋友專屬：特定科目＋類型 ＞ 特定科目 ＞ 特定評估類型 ＞ 通用
+ * 2. 全部小朋友共用：特定科目＋類型 ＞ 特定科目 ＞ 特定評估類型 ＞ 通用
  * @returns {{ points: number, matchedRule: object | null, isPass: boolean, reason: string }}
  */
 export function evaluateReward({ childId = '', subject, examType, percentage, rules = [], passLine = DEFAULT_PASS_LINE }) {
@@ -167,19 +194,35 @@ export function evaluateReward({ childId = '', subject, examType, percentage, ru
   };
 
   const matchScope = (scopedRules) => {
-    const subjectRules = scopedRules.filter(
-      (r) => r.category_type === 'subject' && String(r.category_value || '').trim() === normalizedSubject
-    );
-    let m = findInBucket(subjectRules);
+    // 1. 同時符合「特定科目＋特定類型」
+    const bothRules = scopedRules.filter((r) => {
+      const parsed = parseRuleCategory(r);
+      return parsed.subject && parsed.examType && parsed.subject === normalizedSubject && parsed.examType === normalizedType;
+    });
+    let m = findInBucket(bothRules);
     if (m) return m;
 
-    const typeRules = scopedRules.filter(
-      (r) => r.category_type === 'exam_type' && String(r.category_value || '').trim() === normalizedType
-    );
+    // 2. 只指定「特定科目」
+    const subjectRules = scopedRules.filter((r) => {
+      const parsed = parseRuleCategory(r);
+      return parsed.subject && !parsed.examType && parsed.subject === normalizedSubject;
+    });
+    m = findInBucket(subjectRules);
+    if (m) return m;
+
+    // 3. 只指定「特定評估類型」
+    const typeRules = scopedRules.filter((r) => {
+      const parsed = parseRuleCategory(r);
+      return !parsed.subject && parsed.examType && parsed.examType === normalizedType;
+    });
     m = findInBucket(typeRules);
     if (m) return m;
 
-    const allRules = scopedRules.filter((r) => r.category_type === 'all');
+    // 4. 通用規則（不限科目與類型）
+    const allRules = scopedRules.filter((r) => {
+      const parsed = parseRuleCategory(r);
+      return !parsed.subject && !parsed.examType;
+    });
     return findInBucket(allRules);
   };
 
@@ -216,12 +259,11 @@ export function evaluateReward({ childId = '', subject, examType, percentage, ru
 
 export function formatRuleLabel(rule, childName = '') {
   const owner = isSharedRule(rule) ? '全部共用' : `${childName || rule.child_id} 專屬`;
-  const scope =
-    rule.category_type === 'subject'
-      ? `科目：${rule.category_value}`
-      : rule.category_type === 'exam_type'
-        ? `類型：${rule.category_value}`
-        : '所有科目通用';
+  const { subject, examType } = parseRuleCategory(rule);
+  let scope = '所有科目通用';
+  if (subject && examType) scope = `${subject}＋${examType}`;
+  else if (subject) scope = `科目：${subject}`;
+  else if (examType) scope = `類型：${examType}`;
   const sign = Number(rule.points) >= 0 ? `+${rule.points}` : `${rule.points}`;
   return `${owner}・${scope}（${rule.min_pct}%–${Math.floor(rule.max_pct)}%）→ ${sign} 分`;
 }
