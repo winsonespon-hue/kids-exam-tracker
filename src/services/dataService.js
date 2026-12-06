@@ -400,6 +400,22 @@ class DataService {
     }
     return true;
   }
+
+  /**
+   * 透過私人 Google Apps Script 代理呼叫 OpenRouter AI 識別試卷（免於手機本機輸入 API Key）
+   */
+  async ocrExamPaperCloud({ base64, mimeType, model, defaultGrade }) {
+    const res = await this.gasPost('ocrExamPaper', {
+      imageBase64: base64,
+      mimeType: mimeType || 'image/jpeg',
+      model: model || 'nvidia/nemotron-3.5-super-vl:free',
+      defaultGrade: defaultGrade || ''
+    });
+    return {
+      parsed: res.data,
+      usedModel: res.usedModel || model || 'OpenRouter (Cloud)'
+    };
+  }
 }
 
 export const dataService = new DataService();

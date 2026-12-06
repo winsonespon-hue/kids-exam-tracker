@@ -21,6 +21,9 @@
 // ★ 請修改為你自訂嘅家長管理通行碼（建議至少 6 位英數）
 const DEFAULT_PASSCODE = 'CHANGE_ME_1234';
 
+// ★ 私人 OpenRouter API Key（請只喺 Google Apps Script 編輯器內填寫，或設於「指令碼屬性 OPENROUTER_API_KEY」，切勿推上公開 GitHub！）
+const DEFAULT_OPENROUTER_API_KEY = '';
+
 // 試卷原圖儲存於 Google Drive 嘅專屬資料夾名稱（與食飯分賬完全獨立）
 const DRIVE_FOLDER_NAME = 'Exam_Papers';
 
@@ -239,6 +242,18 @@ function doPost(e) {
         return jsonResponse({ ok: true, status: 200 });
       }
 
+      case 'ocrExamPaper': {
+        const imageBase64 = String(body.imageBase64 || '').trim();
+        const mimeType = String(body.mimeType || 'image/jpeg').trim();
+        const model = String(body.model || 'nvidia/nemotron-3.5-super-vl:free').trim();
+        const defaultGrade = String(body.defaultGrade || '').trim();
+        if (!imageBase64) {
+          return jsonResponse({ ok: false, status: 400, error: 'MISSING_IMAGE', message: '缺少試卷圖片資料' });
+        }
+        const ocrRes = runOpenRouterExamOcr(imageBase64, mimeType, model, defaultGrade);
+        return jsonResponse({ ok: true, status: 200, data: ocrRes.parsed, usedModel: ocrRes.usedModel });
+      }
+
       default:
         return jsonResponse({ ok: false, status: 400, error: 'UNKNOWN_ACTION', message: '不支援嘅操作：' + action });
     }
@@ -419,4 +434,107 @@ function savePaperImageToDrive(base64Data, mimeType, filename) {
   // 讓家長與小朋友唯讀模式皆可直接於網頁顯示試卷原圖
   file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
   return 'https://lh3.googleusercontent.com/d/' + file.getId() + '=w1400';
+}
+
+// ==================== Private Server-Side AI Vision Proxy ====================
+
+function getOpenRouterApiKey() {
+  const props = PropertiesService.getScriptProperties();
+  const propKey = props.getProperty('OPENROUTER_API_KEY');
+  return String(propKey || DEFAULT_OPENROUTER_API_KEY || '').trim();
+}
+
+function extractJsonFromText(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/```json\s*/gi, '')
+    .replace(/```/g, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch (e) {
+    const first = cleaned.indexOf('{');
+    const last = cleaned.lastIndexOf('}');
+    if (first !== -1 && last > first) {
+      return JSON.parse(cleaned.slice(first, last + 1));
+    }
+    throw new Error('無法解析 AI 回傳嘅 JSON 格式');
+  }
+}
+
+function runOpenRouterExamOcr(base64, mimeType, requestedModel, defaultGrade) {
+  const apiKey = getOpenRouterApiKey();
+  if (!apiKey) {
+    throw new Error('Apps Script 尚未設定 OPENROUTER_API_KEY，請於 Code.gs 填寫 DEFAULT_OPENROUTER_API_KEY 並重新部署');
+  }
+
+  const fallbacks = [
+    'nvidia/nemotron-3.5-super-vl:free',
+    'google/gemma-4-26b-a4b-it:free',
+    'google/gemma-4-31b-it:free'
+  ];
+  const primary = requestedModel || fallbacks[0];
+  const candidates = primary.slice(-5) === ':free'
+    ? [primary].concat(fallbacks.filter(function (m) { return m !== primary; }))
+    : [primary];
+
+  const prompt = [
+    '你係一位專精香港及華語中小學試卷、默書簿及測驗卷嘅 AI 視覺識別助手。請仔細閱讀相片上嘅印刷及老師紅筆手寫資料，並嚴格只輸出 JSON（不要加 markdown 代碼塊或任何額外解釋文字）。',
+    'JSON 結構必須如下：',
+    '{',
+    '  "exam_date": "YYYY-MM-DD（若卷面無日期請留空字串）",',
+    '  "subject": "科目名稱（請盡量標準化為：中文、英文、數學、常識、科學、普通話、人文、綜合科學；如屬其他科目請如實填寫）",',
+    '  "exam_type": "評估類型（只限四選一：默書、小測、測驗、考試；Dictation 填默書、Quiz 填小測、Test 填測驗、Exam/期中/期終填考試）",',
+    '  "grade": "所屬年級（例如 P1 至 P6 或 S1 至 S6；若試卷無寫請填 ' + (defaultGrade ? '"' + defaultGrade + '"' : '空字串') + '）",',
+    '  "score": 85,',
+    '  "max_score": 100,',
+    '  "notes": "簡短備註（例如單元名稱、卷別 Paper 1 / Listening 等，無則留空字串）"',
+    '}',
+    '規則：score 與 max_score 必須為純數字；若只寫得分未見滿分，max_score 預設填 100。'
+  ].join('\n');
+
+  var lastErr = null;
+  for (var i = 0; i < candidates.length; i++) {
+    var model = candidates[i];
+    var resp = UrlFetchApp.fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'post',
+      contentType: 'application/json',
+      muteHttpExceptions: true,
+      headers: {
+        Authorization: 'Bearer ' + apiKey,
+        'HTTP-Referer': 'https://winsonespon-hue.github.io/kids-exam-tracker/',
+        'X-Title': 'KidsExamTracker'
+      },
+      payload: JSON.stringify({
+        model: model,
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: 'data:' + mimeType + ';base64,' + base64 } }
+            ]
+          }
+        ]
+      })
+    });
+
+    var code = resp.getResponseCode();
+    var text = resp.getContentText();
+    if (code >= 200 && code < 300) {
+      var json = JSON.parse(text);
+      var content = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+      var rawText = Array.isArray(content)
+        ? content.map(function (p) { return typeof p === 'string' ? p : (p.text || ''); }).join('\n')
+        : content;
+      if (!rawText) throw new Error('AI 沒有回傳任何識別文字');
+      return { parsed: extractJsonFromText(rawText), usedModel: model };
+    }
+
+    lastErr = new Error('OpenRouter API 錯誤 (' + code + ')：' + text.slice(0, 160));
+    if (code !== 429 && code !== 404) {
+      throw lastErr;
+    }
+  }
+  throw lastErr || new Error('AI 識別失敗');
 }

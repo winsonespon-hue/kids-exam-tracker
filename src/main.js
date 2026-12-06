@@ -528,14 +528,38 @@ async function runAiOcrOnDraft() {
   }
   const child = getActiveChild();
   const settings = dataService.getSettings();
+  const hasLocalKey = Boolean((settings.aiApiKey || '').trim());
+  const hasCloud = dataService.isParentCloudReady();
+
+  if (!hasLocalKey && !hasCloud) {
+    showOcrBanner('尚未填寫 AI API Key，亦未連線雲端 Apps Script：請前往「設定」連線雲端或輸入 API Key。', { isError: true });
+    return;
+  }
+
   try {
-    const { parsed, usedModel } = await recognizeExamPaper({
-      base64: state.draftImage.base64,
-      mimeType: state.draftImage.mimeType,
-      aiSettings: settings,
-      defaultGrade: child?.current_grade || 'P1',
-      onStatus: (msg) => showOcrBanner(msg, { loading: true })
-    });
+    let parsed;
+    let usedModel;
+    if (hasLocalKey) {
+      const result = await recognizeExamPaper({
+        base64: state.draftImage.base64,
+        mimeType: state.draftImage.mimeType,
+        aiSettings: settings,
+        defaultGrade: child?.current_grade || 'P1',
+        onStatus: (msg) => showOcrBanner(msg, { loading: true })
+      });
+      parsed = result.parsed;
+      usedModel = result.usedModel;
+    } else {
+      showOcrBanner('正透過私人雲端後端（Apps Script）呼叫 AI 分析試卷（約需 3–10 秒）…', { loading: true });
+      const result = await dataService.ocrExamPaperCloud({
+        base64: state.draftImage.base64,
+        mimeType: state.draftImage.mimeType,
+        model: settings.aiModel,
+        defaultGrade: child?.current_grade || 'P1'
+      });
+      parsed = result.parsed;
+      usedModel = `${result.usedModel}（雲端安全代理）`;
+    }
 
     if (parsed.exam_date && /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.exam_date))) {
       document.getElementById('exam-date').value = parsed.exam_date;
