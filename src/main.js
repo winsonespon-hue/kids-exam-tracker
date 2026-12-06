@@ -12,6 +12,7 @@ import {
   verifyOpenRouterKey
 } from './services/aiVisionService.js';
 import {
+  DEFAULT_EXAM_TYPES,
   DEFAULT_SUBJECTS,
   GRADE_OPTIONS,
   calculatePercentage,
@@ -23,6 +24,30 @@ import {
   parseRuleCategory
 } from './utils/rewardEngine.js';
 import { renderTrendChart } from './utils/chartRenderer.js';
+
+const CUSTOM_SUBJECTS_KEY = 'kids_exam_custom_subjects_v1';
+
+function loadCustomSubjects() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(CUSTOM_SUBJECTS_KEY) || '[]');
+    return Array.isArray(arr) ? arr.map((s) => String(s || '').trim()).filter(Boolean) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveCustomSubject(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return false;
+  const list = loadCustomSubjects();
+  if (!list.includes(clean)) {
+    list.push(clean);
+    try {
+      localStorage.setItem(CUSTOM_SUBJECTS_KEY, JSON.stringify(list));
+    } catch (e) {}
+  }
+  return true;
+}
 
 // ==================== App State ====================
 
@@ -40,7 +65,9 @@ const state = {
   data: dataService.loadLocalData(),
   draftImage: null, // { dataUrl, base64, mimeType, sizeKB }
   editingRecordId: '',
-  modalRecordId: ''
+  modalRecordId: '',
+  ruleDraftSubjects: [],
+  ruleDraftExamTypes: []
 };
 
 // ==================== Helpers ====================
@@ -84,9 +111,13 @@ function getActiveChild() {
 }
 
 function getAllSubjects() {
-  const set = new Set(DEFAULT_SUBJECTS);
+  const set = new Set([...DEFAULT_SUBJECTS, ...loadCustomSubjects()]);
   for (const r of state.data.exam_records) {
-    if (r.subject) set.add(r.subject);
+    if (r.subject) set.add(String(r.subject).trim());
+  }
+  for (const rule of state.data.reward_rules || []) {
+    const { subjects } = parseRuleCategory(rule);
+    subjects.forEach((s) => set.add(s));
   }
   return Array.from(set);
 }
@@ -610,6 +641,49 @@ function populateRuleChildSelect(selectedValue = null) {
   sel.value = selectedValue !== null ? selectedValue : active?.child_id || '*';
 }
 
+function renderRuleChips() {
+  const subjWrap = document.getElementById('rule-subject-chips');
+  const typeWrap = document.getElementById('rule-exam-type-chips');
+  if (subjWrap) {
+    const subjects = getAllSubjects();
+    subjWrap.innerHTML = subjects
+      .map((s) => {
+        const selected = state.ruleDraftSubjects.includes(s);
+        return `<button type="button" class="multi-chip ${selected ? 'selected' : ''}" data-subject="${escapeHtml(s)}">${escapeHtml(s)}</button>`;
+      })
+      .join('');
+    subjWrap.querySelectorAll('.multi-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.subject;
+        if (state.ruleDraftSubjects.includes(val)) {
+          state.ruleDraftSubjects = state.ruleDraftSubjects.filter((x) => x !== val);
+        } else {
+          state.ruleDraftSubjects = [...state.ruleDraftSubjects, val];
+        }
+        renderRuleChips();
+      });
+    });
+  }
+
+  if (typeWrap) {
+    typeWrap.innerHTML = DEFAULT_EXAM_TYPES.map((t) => {
+      const selected = state.ruleDraftExamTypes.includes(t);
+      return `<button type="button" class="multi-chip ${selected ? 'selected' : ''}" data-exam-type="${escapeHtml(t)}">${escapeHtml(t)}</button>`;
+    }).join('');
+    typeWrap.querySelectorAll('.multi-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.examType;
+        if (state.ruleDraftExamTypes.includes(val)) {
+          state.ruleDraftExamTypes = state.ruleDraftExamTypes.filter((x) => x !== val);
+        } else {
+          state.ruleDraftExamTypes = [...state.ruleDraftExamTypes, val];
+        }
+        renderRuleChips();
+      });
+    });
+  }
+}
+
 function resetRuleForm() {
   const form = document.getElementById('rule-form');
   if (form) form.reset();
@@ -618,11 +692,10 @@ function resetRuleForm() {
     editInput.value = '';
     delete editInput.dataset.sourceSharedId;
   }
+  state.ruleDraftSubjects = [];
+  state.ruleDraftExamTypes = [];
   populateRuleChildSelect();
-  const subjInput = document.getElementById('rule-subject');
-  const typeSelect = document.getElementById('rule-exam-type');
-  if (subjInput) subjInput.value = '';
-  if (typeSelect) typeSelect.value = '';
+  renderRuleChips();
   const titleEl = document.getElementById('rule-form-title');
   if (titleEl) titleEl.textContent = '➕ 新增獎勵 / 唔合格扣減規則';
   const saveBtn = document.getElementById('btn-save-rule');
@@ -647,8 +720,10 @@ function loadRuleIntoForm(rule) {
   }
 
   const parsed = parseRuleCategory(rule);
-  document.getElementById('rule-subject').value = parsed.subject || '';
-  document.getElementById('rule-exam-type').value = parsed.examType || '';
+  state.ruleDraftSubjects = [...parsed.subjects];
+  state.ruleDraftExamTypes = [...parsed.examTypes];
+  renderRuleChips();
+
   document.getElementById('rule-min-pct').value = rule.min_pct;
   document.getElementById('rule-max-pct').value = rule.max_pct;
   document.getElementById('rule-points').value = rule.points;
@@ -666,8 +741,8 @@ function loadRuleIntoForm(rule) {
 }
 
 function ruleSignature(r) {
-  const { subject, examType } = parseRuleCategory(r);
-  return `${subject}|${examType}|${Number(r.min_pct)}|${Number(r.max_pct)}`;
+  const { subjects, examTypes } = parseRuleCategory(r);
+  return `${[...subjects].sort().join(',')}|${[...examTypes].sort().join(',')}|${Number(r.min_pct)}|${Number(r.max_pct)}`;
 }
 
 function renderRulesView() {
@@ -680,6 +755,7 @@ function renderRulesView() {
   if (!isEditing) {
     populateRuleChildSelect();
   }
+  renderRuleChips();
 
   const titleEl = document.getElementById('rules-list-title');
   const subEl = document.getElementById('rules-list-subtitle');
@@ -1206,7 +1282,32 @@ function bindEvents() {
     showToast(`已更新合格線為 ${val}%`);
   });
 
-  // Rule form
+  // Rule form & custom subject adder
+  const handleAddCustomSubject = () => {
+    const input = document.getElementById('new-custom-subject');
+    const name = (input?.value || '').trim();
+    if (!name) {
+      showToast('請先輸入新科目名稱');
+      return;
+    }
+    saveCustomSubject(name);
+    if (!state.ruleDraftSubjects.includes(name)) {
+      state.ruleDraftSubjects = [...state.ruleDraftSubjects, name];
+    }
+    input.value = '';
+    renderRuleChips();
+    renderSubjectDatalist();
+    showToast(`已新增並選取「${name}」，以後可直接點選！`);
+  };
+
+  document.getElementById('btn-add-custom-subject')?.addEventListener('click', handleAddCustomSubject);
+  document.getElementById('new-custom-subject')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAddCustomSubject();
+    }
+  });
+
   document.getElementById('btn-cancel-rule-edit')?.addEventListener('click', resetRuleForm);
 
   document.getElementById('rule-form')?.addEventListener('submit', async (e) => {
@@ -1216,9 +1317,7 @@ function bindEvents() {
     const sourceSharedId = editInput.dataset.sourceSharedId || '';
     // 若原本係「共用規則」且用戶手動改返揀「全部共用(*)」，先會覆蓋原共用規則；否則建立專屬新規則
     const editId = editInput.value.trim() || (sourceSharedId && childId === '*' ? sourceSharedId : '');
-    const subjectVal = document.getElementById('rule-subject').value.trim();
-    const examTypeVal = document.getElementById('rule-exam-type').value.trim();
-    const { category_type, category_value } = encodeRuleCategory(subjectVal, examTypeVal);
+    const { category_type, category_value } = encodeRuleCategory(state.ruleDraftSubjects, state.ruleDraftExamTypes);
     const rule = {
       rule_id: editId || `rule_${Date.now().toString(36)}`,
       child_id: childId,

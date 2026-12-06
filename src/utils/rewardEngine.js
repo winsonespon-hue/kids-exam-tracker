@@ -131,28 +131,45 @@ export function isSharedRule(rule) {
   return !cid || cid === '*' || cid === 'all';
 }
 
+function splitList(str) {
+  return Array.from(
+    new Set(
+      String(str || '')
+        .split(/[,，、]/)
+        .map((s) => s.trim())
+        .filter((s) => s && s !== '*')
+    )
+  );
+}
+
 export function parseRuleCategory(rule) {
   const type = String(rule?.category_type || 'all').trim();
   const val = String(rule?.category_value || '').trim();
   if (type === 'both') {
-    const [subj = '', exType = ''] = val.split('|').map((s) => s.trim());
-    return { subject: subj === '*' ? '' : subj, examType: exType === '*' ? '' : exType };
+    const [subjPart = '', typePart = ''] = val.split('|');
+    return { subjects: splitList(subjPart), examTypes: splitList(typePart) };
   }
   if (type === 'subject') {
-    return { subject: val === '*' ? '' : val, examType: '' };
+    return { subjects: splitList(val), examTypes: [] };
   }
   if (type === 'exam_type') {
-    return { subject: '', examType: val === '*' ? '' : val };
+    return { subjects: [], examTypes: splitList(val) };
   }
-  return { subject: '', examType: '' };
+  return { subjects: [], examTypes: [] };
 }
 
-export function encodeRuleCategory(subject, examType) {
-  const s = String(subject || '').trim();
-  const t = String(examType || '').trim();
-  if (s && t) return { category_type: 'both', category_value: `${s}|${t}` };
-  if (s) return { category_type: 'subject', category_value: s };
-  if (t) return { category_type: 'exam_type', category_value: t };
+export function encodeRuleCategory(subjectsInput, examTypesInput) {
+  const subjects = Array.isArray(subjectsInput) ? splitList(subjectsInput.join(',')) : splitList(subjectsInput);
+  const examTypes = Array.isArray(examTypesInput) ? splitList(examTypesInput.join(',')) : splitList(examTypesInput);
+  if (subjects.length > 0 && examTypes.length > 0) {
+    return { category_type: 'both', category_value: `${subjects.join(',')}|${examTypes.join(',')}` };
+  }
+  if (subjects.length > 0) {
+    return { category_type: 'subject', category_value: subjects.join(',') };
+  }
+  if (examTypes.length > 0) {
+    return { category_type: 'exam_type', category_value: examTypes.join(',') };
+  }
   return { category_type: 'all', category_value: '*' };
 }
 
@@ -194,34 +211,39 @@ export function evaluateReward({ childId = '', subject, examType, percentage, ru
   };
 
   const matchScope = (scopedRules) => {
-    // 1. 同時符合「特定科目＋特定類型」
+    // 1. 同時符合「特定科目（可多選）＋特定類型（可多選）」
     const bothRules = scopedRules.filter((r) => {
-      const parsed = parseRuleCategory(r);
-      return parsed.subject && parsed.examType && parsed.subject === normalizedSubject && parsed.examType === normalizedType;
+      const { subjects, examTypes } = parseRuleCategory(r);
+      return (
+        subjects.length > 0 &&
+        examTypes.length > 0 &&
+        subjects.includes(normalizedSubject) &&
+        examTypes.includes(normalizedType)
+      );
     });
     let m = findInBucket(bothRules);
     if (m) return m;
 
-    // 2. 只指定「特定科目」
+    // 2. 只指定「特定科目（可多選）」
     const subjectRules = scopedRules.filter((r) => {
-      const parsed = parseRuleCategory(r);
-      return parsed.subject && !parsed.examType && parsed.subject === normalizedSubject;
+      const { subjects, examTypes } = parseRuleCategory(r);
+      return subjects.length > 0 && examTypes.length === 0 && subjects.includes(normalizedSubject);
     });
     m = findInBucket(subjectRules);
     if (m) return m;
 
-    // 3. 只指定「特定評估類型」
+    // 3. 只指定「特定評估類型（可多選）」
     const typeRules = scopedRules.filter((r) => {
-      const parsed = parseRuleCategory(r);
-      return !parsed.subject && parsed.examType && parsed.examType === normalizedType;
+      const { subjects, examTypes } = parseRuleCategory(r);
+      return subjects.length === 0 && examTypes.length > 0 && examTypes.includes(normalizedType);
     });
     m = findInBucket(typeRules);
     if (m) return m;
 
     // 4. 通用規則（不限科目與類型）
     const allRules = scopedRules.filter((r) => {
-      const parsed = parseRuleCategory(r);
-      return !parsed.subject && !parsed.examType;
+      const { subjects, examTypes } = parseRuleCategory(r);
+      return subjects.length === 0 && examTypes.length === 0;
     });
     return findInBucket(allRules);
   };
@@ -259,11 +281,15 @@ export function evaluateReward({ childId = '', subject, examType, percentage, ru
 
 export function formatRuleLabel(rule, childName = '') {
   const owner = isSharedRule(rule) ? '全部共用' : `${childName || rule.child_id} 專屬`;
-  const { subject, examType } = parseRuleCategory(rule);
+  const { subjects, examTypes } = parseRuleCategory(rule);
   let scope = '所有科目通用';
-  if (subject && examType) scope = `${subject}＋${examType}`;
-  else if (subject) scope = `科目：${subject}`;
-  else if (examType) scope = `類型：${examType}`;
+  if (subjects.length > 0 && examTypes.length > 0) {
+    scope = `${subjects.join('、')}＋${examTypes.join('、')}`;
+  } else if (subjects.length > 0) {
+    scope = `科目：${subjects.join('、')}`;
+  } else if (examTypes.length > 0) {
+    scope = `類型：${examTypes.join('、')}`;
+  }
   const sign = Number(rule.points) >= 0 ? `+${rule.points}` : `${rule.points}`;
   return `${owner}・${scope}（${rule.min_pct}%–${Math.floor(rule.max_pct)}%）→ ${sign} 分`;
 }

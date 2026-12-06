@@ -238,19 +238,17 @@
                 <label for="rule-child-id">適用小朋友</label>
                 <select id="rule-child-id" class="input"></select>
               </div>
-              <div class="field">
-                <label for="rule-subject">指定科目（留空＝全部科目）</label>
-                <input id="rule-subject" list="subject-datalist" type="text" class="input" placeholder="例如：數學（留空即不限）" />
+              <div class="field full">
+                <label>指定科目（可多選；全部唔揀＝全部科目通用）</label>
+                <div id="rule-subject-chips" class="multi-chip-group"></div>
+                <div class="inline-add-row">
+                  <input id="new-custom-subject" type="text" class="input" placeholder="無該科目？輸入新科目名稱（如：視藝、音樂）" />
+                  <button type="button" id="btn-add-custom-subject" class="btn btn-secondary btn-sm">＋ 新增選項</button>
+                </div>
               </div>
-              <div class="field">
-                <label for="rule-exam-type">指定評估類型（可同時選）</label>
-                <select id="rule-exam-type" class="input">
-                  <option value="">全部類型（不限）</option>
-                  <option value="默書">默書 (Dictation)</option>
-                  <option value="小測">小測 (Quiz)</option>
-                  <option value="測驗">測驗 (Test)</option>
-                  <option value="考試">考試 (Exam)</option>
-                </select>
+              <div class="field full">
+                <label>指定評估類型（可多選；全部唔揀＝全部類型通用）</label>
+                <div id="rule-exam-type-chips" class="multi-chip-group"></div>
               </div>
               <div class="field">
                 <label for="rule-min-pct">最低百分比 (%)</label>

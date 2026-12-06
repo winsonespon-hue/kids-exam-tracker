@@ -765,6 +765,46 @@ textarea.input {
 
 /* ==================== Rules & Redeem Store ==================== */
 
+.multi-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.multi-chip {
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.multi-chip.selected {
+  background: var(--accent-child);
+  border-color: var(--accent-child);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.22);
+}
+
+.inline-add-row {
+  display: flex;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.inline-add-row .input {
+  flex: 1;
+  padding: 8px 10px;
+  font-size: 0.84rem;
+}
+
 .rule-row {
   display: flex;
   align-items: center;
