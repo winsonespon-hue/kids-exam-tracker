@@ -11,7 +11,7 @@
  */
 window.APP_CONFIG = {
   // 新建嘅 Google Apps Script 部署後 Web App URL（以 /exec 結尾，請勿與食飯分賬共用）
-  GAS_WEBAPP_URL: '',
+  GAS_WEBAPP_URL: 'https://script.google.com/macros/s/AKfycbx4y5r78GmDY1Ug2cBpnQ1wC_WyHX-GQiGwS3YtvLiqGhbB_em_vovSikovY8tQiaKdNw/exec',
 
   // 家長管理模式通行碼（對應 Code.gs 內設定嘅 PASSCODE）
   PASSCODE: '',

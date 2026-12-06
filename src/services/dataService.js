@@ -87,7 +87,7 @@ class DataService {
     const aiModel = saved.aiModel || defaultModel;
 
     return {
-      gasUrl: saved.gasUrl ?? this.defaultCfg.GAS_WEBAPP_URL ?? '',
+      gasUrl: saved.gasUrl || this.defaultCfg.GAS_WEBAPP_URL || '',
       passcode: sessionPass || (rememberDevice ? saved.passcode || '' : '') || this.defaultCfg.PASSCODE || '',
       rememberDevice,
       aiProvider,
