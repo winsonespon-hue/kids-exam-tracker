@@ -217,6 +217,13 @@ function doPost(e) {
         return jsonResponse({ ok: true, status: 200, data: log });
       }
 
+      case 'deleteRedeemLog': {
+        const redeemId = String(body.redeem_id || '').trim();
+        if (!redeemId) return jsonResponse({ ok: false, status: 400, error: 'MISSING_ID', message: '缺少 redeem_id' });
+        deleteRowById('redeem_logs', 'redeem_id', redeemId);
+        return jsonResponse({ ok: true, status: 200 });
+      }
+
       case 'saveRewardItem': {
         const item = body.item || {};
         if (!item.reward_id) item.reward_id = 'rw_' + Utilities.getUuid().slice(0, 8);

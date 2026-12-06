@@ -846,11 +846,32 @@ function renderRedeemView() {
               <div class="rule-title">🎁 ${escapeHtml(l.reward_name)}</div>
               <div class="rule-sub">兌換日期：${escapeHtml(l.redeem_date)}</div>
             </div>
-            <span class="points-badge neg">-${l.points_spent}分</span>
+            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+              <span class="points-badge neg">-${l.points_spent}分</span>
+              <button type="button" class="btn btn-danger btn-sm btn-del-redeem-log" data-redeem-id="${escapeHtml(l.redeem_id)}">刪除</button>
+            </div>
           </div>
         `
       )
       .join('');
+
+    logsEl.querySelectorAll('.btn-del-redeem-log').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const redeemId = btn.dataset.redeemId;
+        const target = logs.find((l) => l.redeem_id === redeemId);
+        if (!target) return;
+        if (!confirm(`確定要刪除「${target.reward_name}」兌換紀錄？已扣除嘅 ${target.points_spent} 積分將會退回結餘。`)) return;
+        try {
+          await dataService.deleteRedeemLog(redeemId);
+          state.data.redeem_logs = state.data.redeem_logs.filter((l) => l.redeem_id !== redeemId);
+          dataService.saveLocalData(state.data);
+          renderAll();
+          showToast(`已刪除兌換紀錄並退回 ${target.points_spent} 積分`);
+        } catch (err) {
+          showToast(`刪除失敗：${err.message}`, 4000);
+        }
+      });
+    });
   }
 }
 

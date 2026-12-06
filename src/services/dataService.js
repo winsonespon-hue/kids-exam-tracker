@@ -379,6 +379,13 @@ class DataService {
     return redeemLog;
   }
 
+  async deleteRedeemLog(redeemId) {
+    if (this.isParentCloudReady()) {
+      await this.gasPost('deleteRedeemLog', { redeem_id: redeemId });
+    }
+    return true;
+  }
+
   async saveRewardCatalogItem(item) {
     if (this.isParentCloudReady()) {
       const res = await this.gasPost('saveRewardItem', { item });
