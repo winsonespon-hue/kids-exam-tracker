@@ -745,6 +745,17 @@ function ruleSignature(r) {
   return `${[...subjects].sort().join(',')}|${[...examTypes].sort().join(',')}|${Number(r.min_pct)}|${Number(r.max_pct)}`;
 }
 
+function getEffectiveRulesForChild(childId) {
+  const ownRules = (state.data.reward_rules || []).filter(
+    (r) => childId && String(r.child_id || '').trim() === childId
+  );
+  const ownSignatures = new Set(ownRules.map(ruleSignature));
+  const sharedRules = (state.data.reward_rules || []).filter(
+    (r) => isSharedRule(r) && !ownSignatures.has(ruleSignature(r))
+  );
+  return [...ownRules, ...sharedRules];
+}
+
 function renderRulesView() {
   const settings = dataService.getSettings();
   document.getElementById('setting-pass-line').value = settings.passLine || 60;
@@ -757,6 +768,29 @@ function renderRulesView() {
   }
   renderRuleChips();
 
+  // 更新「複製他人規則」下拉選單
+  const copySel = document.getElementById('copy-rules-source');
+  const copyBtn = document.getElementById('btn-duplicate-child-rules');
+  const transferSub = document.getElementById('rule-transfer-subtitle');
+  if (copySel && activeChild) {
+    const others = state.data.children.filter((c) => c.child_id !== activeChild.child_id);
+    if (others.length === 0) {
+      copySel.innerHTML = '<option value="">未有其他小朋友檔案</option>';
+      if (copyBtn) copyBtn.disabled = true;
+    } else {
+      copySel.innerHTML = others
+        .map((c) => {
+          const count = getEffectiveRulesForChild(c.child_id).length;
+          return `<option value="${escapeHtml(c.child_id)}">${escapeHtml(c.name)}（${escapeHtml(c.current_grade)}・共 ${count} 條規則）</option>`;
+        })
+        .join('');
+      if (copyBtn) copyBtn.disabled = false;
+    }
+    if (transferSub) {
+      transferSub.textContent = `目標對象：${activeChild.name}（複製或匯入嘅規則會成為 ${activeChild.name} 專屬，唔影響其他人）`;
+    }
+  }
+
   const titleEl = document.getElementById('rules-list-title');
   const subEl = document.getElementById('rules-list-subtitle');
   if (activeChild && titleEl && subEl) {
@@ -765,15 +799,7 @@ function renderRulesView() {
   }
 
   const container = document.getElementById('rules-list-container');
-  const ownRules = (state.data.reward_rules || []).filter(
-    (r) => activeChild && String(r.child_id || '').trim() === activeChild.child_id
-  );
-  const ownSignatures = new Set(ownRules.map(ruleSignature));
-  // 隱藏已被該小朋友專屬規則覆寫嘅同區間「全部共用」規則，避免畫面重複混亂
-  const sharedRules = (state.data.reward_rules || []).filter(
-    (r) => isSharedRule(r) && !ownSignatures.has(ruleSignature(r))
-  );
-  const rules = [...ownRules, ...sharedRules];
+  const rules = activeChild ? getEffectiveRulesForChild(activeChild.child_id) : [...(state.data.reward_rules || [])];
 
   if (rules.length === 0) {
     container.innerHTML = '<div class="empty-state">暫時未有獎勵規則，請於上方新增。</div>';
@@ -1342,6 +1368,146 @@ function bindEvents() {
       showToast(editId ? '已更新獎勵規則！' : '已新增獎勵規則！');
     } catch (err) {
       showToast(`${editId ? '更新' : '新增'}規則失敗：${err.message}`, 4000);
+    }
+  });
+
+  // Duplicate / Export / Import Rules
+  async function batchCopyRulesToChild(sourceRules, targetChild) {
+    if (!targetChild) return { added: 0, skipped: 0 };
+    const existingOwn = (state.data.reward_rules || []).filter(
+      (r) => String(r.child_id || '').trim() === targetChild.child_id
+    );
+    const existingSigs = new Set(existingOwn.map(ruleSignature));
+    let added = 0;
+    let skipped = 0;
+    const baseTs = Date.now().toString(36);
+
+    for (let i = 0; i < sourceRules.length; i++) {
+      const src = sourceRules[i];
+      if (!src || !Number.isFinite(Number(src.min_pct)) || !Number.isFinite(Number(src.max_pct))) continue;
+      const candidate = {
+        rule_id: `rule_${baseTs}_${i}`,
+        child_id: targetChild.child_id,
+        category_type: String(src.category_type || 'all').trim(),
+        category_value: String(src.category_value ?? '*').trim() || '*',
+        min_pct: Number(src.min_pct),
+        max_pct: Number(src.max_pct),
+        points: Number(src.points) || 0,
+        description: String(src.description || '').trim()
+      };
+      const sig = ruleSignature(candidate);
+      if (existingSigs.has(sig)) {
+        skipped += 1;
+        continue;
+      }
+      const saved = await dataService.saveRewardRule(candidate);
+      state.data.reward_rules.push(saved);
+      existingSigs.add(sig);
+      // 同步記住匯入規則入面用過嘅自訂科目
+      const { subjects } = parseRuleCategory(saved);
+      subjects.forEach((s) => saveCustomSubject(s));
+      added += 1;
+    }
+
+    dataService.saveLocalData(state.data);
+    renderSubjectDatalist();
+    renderRulesView();
+    updateLiveRewardPreview();
+    return { added, skipped };
+  }
+
+  document.getElementById('btn-duplicate-child-rules')?.addEventListener('click', async () => {
+    const targetChild = getActiveChild();
+    const sourceId = document.getElementById('copy-rules-source')?.value;
+    const sourceChild = state.data.children.find((c) => c.child_id === sourceId);
+    if (!targetChild || !sourceChild) {
+      showToast('請先選擇要複製邊位小朋友嘅規則');
+      return;
+    }
+    const sourceRules = getEffectiveRulesForChild(sourceChild.child_id);
+    if (sourceRules.length === 0) {
+      showToast(`${sourceChild.name} 暫時未有規則可以複製`);
+      return;
+    }
+    if (!confirm(`確定將「${sourceChild.name}」嘅 ${sourceRules.length} 條規則複製一份成為「${targetChild.name}」專屬規則？`)) {
+      return;
+    }
+
+    const btn = document.getElementById('btn-duplicate-child-rules');
+    btn.disabled = true;
+    btn.textContent = '複製中…';
+    try {
+      const { added, skipped } = await batchCopyRulesToChild(sourceRules, targetChild);
+      showToast(
+        added > 0
+          ? `已成功複製 ${added} 條規則畀「${targetChild.name}」${skipped ? `（略過 ${skipped} 條重複）` : ''}！`
+          : `「${targetChild.name}」已有全部相同區間規則（略過 ${skipped} 條）`,
+        3800
+      );
+    } catch (err) {
+      showToast(`複製失敗：${err.message}`, 4500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '📋 一鍵複製';
+    }
+  });
+
+  document.getElementById('btn-export-rules')?.addEventListener('click', () => {
+    const child = getActiveChild();
+    if (!child) return;
+    const rules = getEffectiveRulesForChild(child.child_id).map((r) => ({
+      category_type: r.category_type,
+      category_value: r.category_value,
+      min_pct: Number(r.min_pct),
+      max_pct: Number(r.max_pct),
+      points: Number(r.points),
+      description: r.description || ''
+    }));
+    const payload = {
+      app: 'KidsExamTracker',
+      exported_from: child.name,
+      exported_at: new Date().toISOString(),
+      rules
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rules_${child.name}_${todayStr()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`已匯出「${child.name}」嘅 ${rules.length} 條規則（JSON）！`);
+  });
+
+  document.getElementById('input-import-rules')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const targetChild = getActiveChild();
+    if (!targetChild) return;
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.rules) ? parsed.rules : null;
+      if (!list || list.length === 0) {
+        throw new Error('檔案內搵唔到有效嘅規則清單');
+      }
+      if (!confirm(`檔案內共有 ${list.length} 條規則，確定匯入成為「${targetChild.name}」專屬規則？`)) {
+        return;
+      }
+      showToast('正在匯入規則…');
+      const { added, skipped } = await batchCopyRulesToChild(list, targetChild);
+      showToast(
+        added > 0
+          ? `已成功匯入 ${added} 條規則畀「${targetChild.name}」${skipped ? `（略過 ${skipped} 條重複）` : ''}！`
+          : `所有規則已存在（略過 ${skipped} 條重複）`,
+        3800
+      );
+    } catch (err) {
+      showToast(`匯入失敗：${err.message}`, 4500);
     }
   });
 

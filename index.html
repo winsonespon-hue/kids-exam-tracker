@@ -277,6 +277,27 @@
         <div class="card">
           <div class="card-header">
             <div>
+              <h2 class="card-title">🔄 複製他人規則／匯出與匯入</h2>
+              <p id="rule-transfer-subtitle" class="card-subtitle">一鍵複製其他小朋友嘅規則，唔使由頭再設定</p>
+            </div>
+          </div>
+          <div class="field">
+            <label for="copy-rules-source">從邊位小朋友複製規則過來？</label>
+            <div style="display:flex; gap:8px;">
+              <select id="copy-rules-source" class="input" style="flex:1;"></select>
+              <button type="button" id="btn-duplicate-child-rules" class="btn btn-primary btn-sm">📋 一鍵複製</button>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:4px;">
+            <button type="button" id="btn-export-rules" class="btn btn-secondary btn-sm">📤 匯出規則 (.json)</button>
+            <label class="btn btn-secondary btn-sm" for="input-import-rules" style="margin:0;">📥 匯入規則 (.json)</label>
+            <input id="input-import-rules" type="file" accept="application/json,.json" class="hidden" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
               <h2 id="rules-list-title" class="card-title">📋 現有分類獎勵與扣減規則</h2>
               <p id="rules-list-subtitle" class="card-subtitle">該小朋友嘅專屬規則會優先於「全部共用」規則</p>
             </div>
