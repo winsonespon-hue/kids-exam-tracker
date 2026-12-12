@@ -56,6 +56,11 @@ const isKidMode = urlParams.get('mode') === 'kid';
 const kidUrlChildId = urlParams.get('child_id') || '';
 const kidUrlGas = urlParams.get('gas') || '';
 
+const BANK_CATEGORY_PRESETS = {
+  deposit: ['🧧 新年利是', '💵 零用錢', '🏆 成績獎金', '🎂 生日利是', '💰 儲錢存入'],
+  withdraw: ['🧸 買玩具', '📚 買書/文具', '🍔 小食/飲品', '🎮 遊戲/娛樂', '💵 攞出現金']
+};
+
 const state = {
   isKidMode,
   activeView: 'dashboard',
@@ -67,10 +72,40 @@ const state = {
   editingRecordId: '',
   modalRecordId: '',
   ruleDraftSubjects: [],
-  ruleDraftExamTypes: []
+  ruleDraftExamTypes: [],
+  bankTxType: 'deposit'
 };
 
 // ==================== Helpers ====================
+
+function formatHKD(val) {
+  const num = Number(val) || 0;
+  const rounded = Math.round(num * 100) / 100;
+  const absStr = Number.isInteger(rounded)
+    ? Math.abs(rounded).toLocaleString('en-US')
+    : Math.abs(rounded).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+  return rounded < 0 ? `-HK$ ${absStr}` : `HK$ ${absStr}`;
+}
+
+function computeChildBankSummary(childId) {
+  let totalIn = 0;
+  let totalOut = 0;
+  let count = 0;
+  for (const tx of state.data.money_transactions || []) {
+    if (tx.child_id !== childId) continue;
+    count += 1;
+    const amt = Math.abs(Number(tx.amount) || 0);
+    if (tx.tx_type === 'withdraw') totalOut += amt;
+    else totalIn += amt;
+  }
+  const balance = Math.round((totalIn - totalOut) * 100) / 100;
+  return {
+    totalIn: Math.round(totalIn * 100) / 100,
+    totalOut: Math.round(totalOut * 100) / 100,
+    balance,
+    count
+  };
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -149,6 +184,7 @@ function applyKidModeIsolation() {
   document.querySelectorAll('.parent-only').forEach((el) => el.remove());
   document.getElementById('child-switcher').classList.add('hidden');
   document.getElementById('kid-wishlist-card').classList.remove('hidden');
+  document.getElementById('kid-bank-card').classList.remove('hidden');
   setSyncStatus('readonly', '小朋友唯讀模式');
 }
 
@@ -156,7 +192,7 @@ async function loadKidModeData() {
   setSyncStatus('syncing', '載入成績中…');
   try {
     const res = await dataService.fetchKidReadOnlyData(kidUrlChildId, kidUrlGas);
-    const { child, exam_records, redeem_logs, reward_catalog } = res.data || {};
+    const { child, exam_records, redeem_logs, reward_catalog, money_transactions } = res.data || {};
     if (!child) {
       showToast('搵唔到該小朋友嘅檔案，請向家長確認連結', 4500);
       setSyncStatus('err', '找不到檔案');
@@ -167,10 +203,11 @@ async function loadKidModeData() {
       exam_records: exam_records || [],
       reward_rules: [],
       redeem_logs: redeem_logs || [],
-      reward_catalog: reward_catalog || []
+      reward_catalog: reward_catalog || [],
+      money_transactions: money_transactions || []
     };
     state.activeChildId = child.child_id;
-    document.getElementById('app-title').textContent = `${child.name} 嘅成績與積分`;
+    document.getElementById('app-title').textContent = `${child.name} 嘅成績與小銀行`;
     setSyncStatus('readonly', res.source === 'cloud' ? '唯讀・雲端同步' : '唯讀模式');
     renderDashboard();
   } catch (err) {
@@ -224,6 +261,7 @@ function switchView(viewName) {
 
   if (viewName === 'dashboard') renderDashboard();
   if (viewName === 'scan') renderScanContext();
+  if (viewName === 'bank') renderBankView();
   if (viewName === 'rules') renderRulesView();
   if (viewName === 'redeem') renderRedeemView();
   if (viewName === 'settings') renderSettingsView();
@@ -237,6 +275,7 @@ function renderAll() {
   renderDashboard();
   if (!state.isKidMode) {
     renderScanContext();
+    renderBankView();
     renderRulesView();
     renderRedeemView();
     renderSettingsView();
@@ -393,7 +432,18 @@ function renderDashboard() {
     });
   }
 
-  // Kid Mode Read-Only Wishlist
+  // Dashboard Kids Bank summary card (Parent & Kid Mode)
+  const bankSummary = computeChildBankSummary(child.child_id);
+  const dashBankLabel = document.getElementById('dash-bank-label');
+  const dashBankBal = document.getElementById('dash-bank-balance');
+  const dashBankSub = document.getElementById('dash-bank-sub');
+  if (dashBankLabel && dashBankBal && dashBankSub) {
+    dashBankLabel.textContent = `🏦 ${child.name}・爸媽保管戶口結餘`;
+    dashBankBal.textContent = formatHKD(bankSummary.balance);
+    dashBankSub.textContent = `累計存入 ${formatHKD(bankSummary.totalIn)}・累計提取 ${formatHKD(bankSummary.totalOut)}`;
+  }
+
+  // Kid Mode Read-Only Wishlist & Bank Ledger
   if (state.isKidMode) {
     const wishEl = document.getElementById('kid-wishlist-container');
     if (catalog.length === 0) {
@@ -421,7 +471,149 @@ function renderDashboard() {
         })
         .join('');
     }
+
+    const kidBankList = document.getElementById('kid-bank-list');
+    if (kidBankList) {
+      const txs = (state.data.money_transactions || [])
+        .filter((t) => t.child_id === child.child_id)
+        .sort((a, b) => String(b.tx_date || '').localeCompare(String(a.tx_date || '')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+      if (txs.length === 0) {
+        kidBankList.innerHTML = '<div class="empty-state">暫時未有利是或零用錢存提紀錄</div>';
+      } else {
+        kidBankList.innerHTML = txs
+          .map((t) => {
+            const isWithdraw = t.tx_type === 'withdraw';
+            return `
+              <div class="rule-row">
+                <div class="rule-info">
+                  <div class="rule-title">${escapeHtml(t.category || (isWithdraw ? '提取' : '存入'))}</div>
+                  <div class="rule-sub">${escapeHtml(t.tx_date)}${t.notes ? `・${escapeHtml(t.notes)}` : ''}</div>
+                </div>
+                <span class="points-badge ${isWithdraw ? 'neg' : 'pos'}">${isWithdraw ? '-' : '+'}${formatHKD(t.amount)}</span>
+              </div>
+            `;
+          })
+          .join('');
+      }
+    }
   }
+}
+
+// ==================== Kids Bank View (Parent Only) ====================
+
+function renderBankCategoryChips() {
+  const wrap = document.getElementById('bank-category-chips');
+  if (!wrap) return;
+  const presets = BANK_CATEGORY_PRESETS[state.bankTxType] || BANK_CATEGORY_PRESETS.deposit;
+  const currentVal = document.getElementById('bank-tx-category')?.value.trim() || '';
+  wrap.innerHTML = presets
+    .map((label) => {
+      const selected = currentVal === label;
+      return `<button type="button" class="multi-chip ${selected ? 'selected' : ''}" data-cat="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
+    })
+    .join('');
+  wrap.querySelectorAll('.multi-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const catInput = document.getElementById('bank-tx-category');
+      if (catInput) catInput.value = btn.dataset.cat;
+      renderBankCategoryChips();
+    });
+  });
+}
+
+function updateBankTypeButtons() {
+  const depBtn = document.getElementById('btn-tx-deposit');
+  const witBtn = document.getElementById('btn-tx-withdraw');
+  const saveBtn = document.getElementById('btn-save-bank-tx');
+  if (!depBtn || !witBtn || !saveBtn) return;
+
+  const isDeposit = state.bankTxType !== 'withdraw';
+  depBtn.className = `tx-type-btn ${isDeposit ? 'active-deposit' : ''}`;
+  witBtn.className = `tx-type-btn ${!isDeposit ? 'active-withdraw' : ''}`;
+  saveBtn.className = `btn ${isDeposit ? 'btn-success' : 'btn-danger'} btn-block`;
+  saveBtn.textContent = isDeposit ? '💾 確認存入 HK$' : '💾 確認提取 HK$';
+  renderBankCategoryChips();
+}
+
+function renderBankView() {
+  const child = getActiveChild();
+  if (!child) return;
+
+  const summary = computeChildBankSummary(child.child_id);
+  const labelEl = document.getElementById('bank-hero-label');
+  const balEl = document.getElementById('bank-hero-balance');
+  if (labelEl) labelEl.textContent = `🏦 ${child.name}・爸媽保管戶口結餘`;
+  if (balEl) {
+    balEl.className = `hero-balance ${summary.balance < 0 ? 'negative' : ''}`;
+    balEl.textContent = formatHKD(summary.balance);
+  }
+  const inEl = document.getElementById('bank-stat-in');
+  const outEl = document.getElementById('bank-stat-out');
+  const cntEl = document.getElementById('bank-stat-count');
+  if (inEl) inEl.textContent = `+${formatHKD(summary.totalIn)}`;
+  if (outEl) outEl.textContent = `-${formatHKD(summary.totalOut)}`;
+  if (cntEl) cntEl.textContent = `${summary.count} 筆`;
+
+  const subEl = document.getElementById('bank-form-subtitle');
+  if (subEl) subEl.textContent = `操作戶口：${child.name}（${child.current_grade}）`;
+
+  const dateInput = document.getElementById('bank-tx-date');
+  if (dateInput && !dateInput.value) dateInput.value = todayStr();
+
+  updateBankTypeButtons();
+
+  const txs = (state.data.money_transactions || [])
+    .filter((t) => t.child_id === child.child_id)
+    .sort((a, b) => String(b.tx_date || '').localeCompare(String(a.tx_date || '')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+
+  const countSub = document.getElementById('bank-tx-count-sub');
+  if (countSub) countSub.textContent = `共 ${txs.length} 筆存提紀錄`;
+
+  const listEl = document.getElementById('bank-tx-list');
+  if (!listEl) return;
+  if (txs.length === 0) {
+    listEl.innerHTML = '<div class="empty-state">暫時未有存提紀錄，可喺上方存入新年利是或零用錢！</div>';
+    return;
+  }
+
+  listEl.innerHTML = txs
+    .map((t) => {
+      const isWithdraw = t.tx_type === 'withdraw';
+      return `
+        <div class="rule-row">
+          <div class="rule-info">
+            <div class="rule-title">${escapeHtml(t.category || (isWithdraw ? '提取' : '存入'))}</div>
+            <div class="rule-sub">${escapeHtml(t.tx_date)}${t.notes ? `・${escapeHtml(t.notes)}` : ''}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+            <span class="points-badge ${isWithdraw ? 'neg' : 'pos'}">${isWithdraw ? '-' : '+'}${formatHKD(t.amount)}</span>
+            <button type="button" class="btn btn-danger btn-sm btn-del-bank-tx" data-tx-id="${escapeHtml(t.tx_id)}">刪除</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.btn-del-bank-tx').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const txId = btn.dataset.txId;
+      const target = txs.find((t) => t.tx_id === txId);
+      if (!target) return;
+      const actionLabel = target.tx_type === 'withdraw' ? '提取' : '存入';
+      if (!confirm(`確定刪除呢筆「${target.category}（${actionLabel} ${formatHKD(target.amount)}）」紀錄？戶口結餘會自動重新計算。`)) {
+        return;
+      }
+      try {
+        await dataService.deleteMoneyTx(txId);
+        state.data.money_transactions = (state.data.money_transactions || []).filter((t) => t.tx_id !== txId);
+        dataService.saveLocalData(state.data);
+        renderAll();
+        showToast('已刪除該筆存提紀錄並更新結餘');
+      } catch (err) {
+        showToast(`刪除失敗：${err.message}`, 4000);
+      }
+    });
+  });
 }
 
 // ==================== Scan & Exam Form (Parent Only) ====================
@@ -1646,6 +1838,75 @@ function bindEvents() {
       }
     } else {
       showToast('已就緒！可直接去「影卷記分」上傳試卷測試識別');
+    }
+  });
+
+  // Kids Bank controls
+  document.getElementById('btn-goto-bank')?.addEventListener('click', () => switchView('bank'));
+
+  document.getElementById('btn-tx-deposit')?.addEventListener('click', () => {
+    state.bankTxType = 'deposit';
+    const catInput = document.getElementById('bank-tx-category');
+    if (catInput && BANK_CATEGORY_PRESETS.withdraw.includes(catInput.value.trim())) {
+      catInput.value = '';
+    }
+    updateBankTypeButtons();
+  });
+
+  document.getElementById('btn-tx-withdraw')?.addEventListener('click', () => {
+    state.bankTxType = 'withdraw';
+    const catInput = document.getElementById('bank-tx-category');
+    if (catInput && BANK_CATEGORY_PRESETS.deposit.includes(catInput.value.trim())) {
+      catInput.value = '';
+    }
+    updateBankTypeButtons();
+  });
+
+  document.getElementById('bank-tx-category')?.addEventListener('input', renderBankCategoryChips);
+
+  document.getElementById('bank-tx-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const child = getActiveChild();
+    if (!child) return;
+
+    const amount = Number(document.getElementById('bank-tx-amount').value);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast('請輸入大於 0 嘅金額');
+      return;
+    }
+    const txDate = document.getElementById('bank-tx-date').value || todayStr();
+    const category = document.getElementById('bank-tx-category').value.trim() || (state.bankTxType === 'withdraw' ? '提取' : '存入');
+    const notes = document.getElementById('bank-tx-notes').value.trim();
+
+    const tx = {
+      tx_id: `tx_${Date.now().toString(36)}`,
+      child_id: child.child_id,
+      tx_date: txDate,
+      tx_type: state.bankTxType,
+      amount: Math.round(amount * 100) / 100,
+      category,
+      notes,
+      created_at: new Date().toISOString()
+    };
+
+    const btn = document.getElementById('btn-save-bank-tx');
+    btn.disabled = true;
+    btn.textContent = '儲存中…';
+    try {
+      const saved = await dataService.saveMoneyTx(tx);
+      if (!Array.isArray(state.data.money_transactions)) state.data.money_transactions = [];
+      state.data.money_transactions.unshift(saved);
+      dataService.saveLocalData(state.data);
+      document.getElementById('bank-tx-amount').value = '';
+      document.getElementById('bank-tx-notes').value = '';
+      renderAll();
+      const verb = tx.tx_type === 'withdraw' ? '提取' : '存入';
+      showToast(`已為「${child.name}」${verb} ${formatHKD(tx.amount)}（${category}）！`);
+    } catch (err) {
+      showToast(`儲存失敗：${err.message}`, 4500);
+    } finally {
+      btn.disabled = false;
+      updateBankTypeButtons();
     }
   });
 }

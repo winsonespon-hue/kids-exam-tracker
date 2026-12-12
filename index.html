@@ -68,6 +68,16 @@
           </div>
         </div>
 
+        <!-- Kids Bank Summary Card (Parent & Kid Mode) -->
+        <div id="dashboard-bank-card" class="bank-mini-card">
+          <div>
+            <div id="dash-bank-label" class="bank-mini-label">🏦 爸媽保管戶口結餘</div>
+            <div id="dash-bank-balance" class="bank-mini-amount">HK$ 0</div>
+            <div id="dash-bank-sub" class="bank-mini-sub">累計存入 HK$ 0・累計提取 HK$ 0</div>
+          </div>
+          <button type="button" id="btn-goto-bank" class="btn btn-secondary btn-sm parent-only" style="background:rgba(255,255,255,0.18); color:#fff; border-color:rgba(255,255,255,0.35);">存入 / 提取 →</button>
+        </div>
+
         <!-- Trend Chart Card -->
         <div class="card">
           <div class="card-header">
@@ -108,6 +118,17 @@
             </div>
           </div>
           <div id="kid-wishlist-container" class="reward-grid"></div>
+        </div>
+
+        <!-- Kid Mode ONLY: Read-Only Bank Ledger -->
+        <div id="kid-bank-card" class="card hidden">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">🏦 爸媽保管戶口明細</h2>
+              <p class="card-subtitle">利是錢、零用錢存入及提取紀錄（唯讀）</p>
+            </div>
+          </div>
+          <div id="kid-bank-list" class="record-list"></div>
         </div>
       </section>
 
@@ -453,6 +474,81 @@
           </div>
         </div>
       </section>
+
+      <!-- ==================== VIEW 6: KIDS BANK / SAVINGS (Parent Only) ==================== -->
+      <section id="view-bank" class="view-section parent-only">
+        <div class="bank-hero-card">
+          <div class="hero-top">
+            <div>
+              <div id="bank-hero-label" class="hero-label">🏦 大仔・爸媽保管戶口結餘</div>
+              <div id="bank-hero-balance" class="hero-balance">HK$ 0</div>
+            </div>
+            <div class="hero-grade-badge">HKD 港幣</div>
+          </div>
+          <div class="points-breakdown">
+            <div class="breakdown-item">
+              <span class="breakdown-label">累計存入</span>
+              <span id="bank-stat-in" class="breakdown-val plus">+HK$ 0</span>
+            </div>
+            <div class="breakdown-item">
+              <span class="breakdown-label">累計提取</span>
+              <span id="bank-stat-out" class="breakdown-val minus">-HK$ 0</span>
+            </div>
+            <div class="breakdown-item">
+              <span class="breakdown-label">存提筆數</span>
+              <span id="bank-stat-count" class="breakdown-val">0 筆</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">💵 存入 / 提取記賬</h2>
+              <p id="bank-form-subtitle" class="card-subtitle">記錄利是錢、零用錢、買玩具或提取現金</p>
+            </div>
+          </div>
+          <form id="bank-tx-form">
+            <div class="tx-type-toggle">
+              <button type="button" id="btn-tx-deposit" class="tx-type-btn active-deposit">＋ 存入（利是 / 儲錢）</button>
+              <button type="button" id="btn-tx-withdraw" class="tx-type-btn">－ 提取（消費 / 攞出）</button>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="bank-tx-date">日期</label>
+                <input id="bank-tx-date" type="date" class="input" required />
+              </div>
+              <div class="field">
+                <label for="bank-tx-amount">金額（HK$）</label>
+                <input id="bank-tx-amount" type="number" step="0.1" min="0.1" class="input" placeholder="例如：500" required />
+              </div>
+              <div class="field full">
+                <label>快速選擇項目分類</label>
+                <div id="bank-category-chips" class="multi-chip-group"></div>
+              </div>
+              <div class="field">
+                <label for="bank-tx-category">項目分類</label>
+                <input id="bank-tx-category" type="text" class="input" placeholder="例如：新年利是" required />
+              </div>
+              <div class="field">
+                <label for="bank-tx-notes">備註（選填）</label>
+                <input id="bank-tx-notes" type="text" class="input" placeholder="例如：公公婆婆利是 / 買 LEGO" />
+              </div>
+            </div>
+            <button type="submit" id="btn-save-bank-tx" class="btn btn-success btn-block">💾 確認存入 HK$</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📒 戶口存提明細</h2>
+              <p id="bank-tx-count-sub" class="card-subtitle">共 0 筆紀錄</p>
+            </div>
+          </div>
+          <div id="bank-tx-list" class="record-list"></div>
+        </div>
+      </section>
     </main>
 
     <!-- Bottom Navigation Bar (Parent Mode Only) -->
@@ -463,15 +559,19 @@
       </button>
       <button type="button" class="nav-btn" data-view="scan">
         <span class="nav-ico">📷</span>
-        <span>影卷記分</span>
+        <span>影卷</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="bank">
+        <span class="nav-ico">🏦</span>
+        <span>銀行</span>
       </button>
       <button type="button" class="nav-btn" data-view="rules">
         <span class="nav-ico">⚖️</span>
-        <span>獎勵規則</span>
+        <span>規則</span>
       </button>
       <button type="button" class="nav-btn" data-view="redeem">
         <span class="nav-ico">🎁</span>
-        <span>獎品兌換</span>
+        <span>兌換</span>
       </button>
       <button type="button" class="nav-btn" data-view="settings">
         <span class="nav-ico">⚙️</span>

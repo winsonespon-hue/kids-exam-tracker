@@ -52,7 +52,8 @@ export function createDefaultData() {
       { reward_id: 'rw_game', reward_name: '額外打機 / iPad 時間 30 分鐘', points_cost: 60, icon: '🎮', created_at: now },
       { reward_id: 'rw_stationery', reward_name: '揀心水文具 / 圖書一件', points_cost: 120, icon: '📚', created_at: now },
       { reward_id: 'rw_treat', reward_name: '任揀雪糕或小食一份', points_cost: 40, icon: '🍦', created_at: now }
-    ]
+    ],
+    money_transactions: []
   };
 }
 
@@ -145,7 +146,8 @@ class DataService {
         exam_records: Array.isArray(parsed.exam_records) ? parsed.exam_records : [],
         reward_rules: Array.isArray(parsed.reward_rules) && parsed.reward_rules.length > 0 ? parsed.reward_rules : defaults.reward_rules,
         redeem_logs: Array.isArray(parsed.redeem_logs) ? parsed.redeem_logs : [],
-        reward_catalog: Array.isArray(parsed.reward_catalog) && parsed.reward_catalog.length > 0 ? parsed.reward_catalog : defaults.reward_catalog
+        reward_catalog: Array.isArray(parsed.reward_catalog) && parsed.reward_catalog.length > 0 ? parsed.reward_catalog : defaults.reward_catalog,
+        money_transactions: Array.isArray(parsed.money_transactions) ? parsed.money_transactions : []
       };
     } catch (e) {
       return createDefaultData();
@@ -281,7 +283,8 @@ class DataService {
       exam_records: Array.isArray(res.data?.exam_records) ? res.data.exam_records : [],
       reward_rules: Array.isArray(res.data?.reward_rules) && res.data.reward_rules.length > 0 ? res.data.reward_rules : defaults.reward_rules,
       redeem_logs: Array.isArray(res.data?.redeem_logs) ? res.data.redeem_logs : [],
-      reward_catalog: Array.isArray(res.data?.reward_catalog) && res.data.reward_catalog.length > 0 ? res.data.reward_catalog : defaults.reward_catalog
+      reward_catalog: Array.isArray(res.data?.reward_catalog) && res.data.reward_catalog.length > 0 ? res.data.reward_catalog : defaults.reward_catalog,
+      money_transactions: Array.isArray(res.data?.money_transactions) ? res.data.money_transactions : []
     };
     this.saveLocalData(data);
     return { source: 'cloud', data };
@@ -301,7 +304,8 @@ class DataService {
           child,
           exam_records: child ? local.exam_records.filter((r) => r.child_id === child.child_id) : [],
           redeem_logs: child ? local.redeem_logs.filter((l) => l.child_id === child.child_id) : [],
-          reward_catalog: local.reward_catalog || []
+          reward_catalog: local.reward_catalog || [],
+          money_transactions: child ? (local.money_transactions || []).filter((t) => t.child_id === child.child_id) : []
         }
       };
     }
@@ -397,6 +401,21 @@ class DataService {
   async deleteRewardCatalogItem(rewardId) {
     if (this.isParentCloudReady()) {
       await this.gasPost('deleteRewardItem', { reward_id: rewardId });
+    }
+    return true;
+  }
+
+  async saveMoneyTx(tx) {
+    if (this.isParentCloudReady()) {
+      const res = await this.gasPost('saveMoneyTx', { tx });
+      return res.data;
+    }
+    return tx;
+  }
+
+  async deleteMoneyTx(txId) {
+    if (this.isParentCloudReady()) {
+      await this.gasPost('deleteMoneyTx', { tx_id: txId });
     }
     return true;
   }

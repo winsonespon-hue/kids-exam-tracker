@@ -56,7 +56,8 @@ const SCHEMA = {
     'child_id'
   ],
   redeem_logs: ['redeem_id', 'child_id', 'redeem_date', 'reward_name', 'points_spent'],
-  reward_catalog: ['reward_id', 'reward_name', 'points_cost', 'icon', 'created_at']
+  reward_catalog: ['reward_id', 'reward_name', 'points_cost', 'icon', 'created_at'],
+  money_transactions: ['tx_id', 'child_id', 'tx_date', 'tx_type', 'amount', 'category', 'notes', 'created_at']
 };
 
 // ==================== HTTP Entry Points ====================
@@ -93,6 +94,7 @@ function doGet(e) {
       const allRecords = readTable('exam_records');
       const allLogs = readTable('redeem_logs');
       const catalog = readTable('reward_catalog');
+      const allMoneyTx = readTable('money_transactions');
 
       return jsonResponse({
         ok: true,
@@ -105,7 +107,10 @@ function doGet(e) {
           redeem_logs: allLogs.filter(function (l) {
             return String(l.child_id) === childId;
           }),
-          reward_catalog: catalog
+          reward_catalog: catalog,
+          money_transactions: allMoneyTx.filter(function (t) {
+            return String(t.child_id) === childId;
+          })
         }
       });
     }
@@ -154,7 +159,8 @@ function doPost(e) {
             exam_records: readTable('exam_records'),
             reward_rules: readTable('reward_rules'),
             redeem_logs: readTable('redeem_logs'),
-            reward_catalog: readTable('reward_catalog')
+            reward_catalog: readTable('reward_catalog'),
+            money_transactions: readTable('money_transactions')
           }
         });
 
@@ -239,6 +245,22 @@ function doPost(e) {
         const rewardId = String(body.reward_id || '').trim();
         if (!rewardId) return jsonResponse({ ok: false, status: 400, error: 'MISSING_ID', message: '缺少 reward_id' });
         deleteRowById('reward_catalog', 'reward_id', rewardId);
+        return jsonResponse({ ok: true, status: 200 });
+      }
+
+      case 'saveMoneyTx': {
+        const tx = body.tx || {};
+        if (!tx.tx_id) tx.tx_id = 'tx_' + Utilities.getUuid().slice(0, 10);
+        if (!tx.tx_date) tx.tx_date = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+        if (!tx.created_at) tx.created_at = new Date().toISOString();
+        upsertRow('money_transactions', 'tx_id', tx);
+        return jsonResponse({ ok: true, status: 200, data: tx });
+      }
+
+      case 'deleteMoneyTx': {
+        const txId = String(body.tx_id || '').trim();
+        if (!txId) return jsonResponse({ ok: false, status: 400, error: 'MISSING_ID', message: '缺少 tx_id' });
+        deleteRowById('money_transactions', 'tx_id', txId);
         return jsonResponse({ ok: true, status: 200 });
       }
 
@@ -352,7 +374,8 @@ function readTable(sheetName) {
     max_pct: true,
     points: true,
     points_spent: true,
-    points_cost: true
+    points_cost: true,
+    amount: true
   };
 
   const rows = [];
@@ -364,7 +387,7 @@ function readTable(sheetName) {
       var key = headers[j];
       var val = rowVals[j];
       if (val instanceof Date) {
-        if (key === 'exam_date' || key === 'redeem_date') {
+        if (key === 'exam_date' || key === 'redeem_date' || key === 'tx_date') {
           val = Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd');
         } else {
           val = val.toISOString();
