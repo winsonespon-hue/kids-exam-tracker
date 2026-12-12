@@ -1065,6 +1065,19 @@ function renderRulesView() {
 
 // ==================== Redeem Store View (Parent Only) ====================
 
+function extractRewardCashAmount(item) {
+  if (!item) return 0;
+  const explicit = Number(item.cash_amount);
+  if (Number.isFinite(explicit) && explicit > 0) return Math.round(explicit * 100) / 100;
+  const name = String(item.reward_name || '');
+  const match = name.match(/(?:HK\$|\$|港幣)\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*(?:蚊|元)/i);
+  if (match) {
+    const val = Number(match[1] || match[2]);
+    if (Number.isFinite(val) && val > 0) return Math.round(val * 100) / 100;
+  }
+  return 0;
+}
+
 function renderRedeemView() {
   const child = getActiveChild();
   if (!child) return;
@@ -1080,13 +1093,18 @@ function renderRedeemView() {
       .map((item) => {
         const cost = Number(item.points_cost) || 0;
         const canRedeem = summary.balance >= cost;
+        const cashAmt = extractRewardCashAmount(item);
+        const cashBadge =
+          cashAmt > 0
+            ? `<span class="tag-chip" style="background:var(--success-soft); color:var(--success); margin-left:4px;">🏦 自動存 ${formatHKD(cashAmt)}</span>`
+            : '';
         return `
           <div class="reward-card">
             <div class="reward-card-left">
               <div class="reward-icon">${escapeHtml(item.icon || '🎁')}</div>
               <div>
                 <div class="reward-name">${escapeHtml(item.reward_name)}</div>
-                <div class="reward-cost">${cost} 積分</div>
+                <div class="reward-cost">${cost} 積分${cashBadge}</div>
               </div>
             </div>
             <div style="display:flex; gap:6px; align-items:center;">
@@ -1112,7 +1130,13 @@ function renderRedeemView() {
       btn.addEventListener('click', async () => {
         const item = catalog.find((i) => i.reward_id === btn.dataset.rewardId);
         if (!item) return;
-        if (!confirm(`確定為「${child.name}」兌換「${item.reward_name}」（扣除 ${item.points_cost} 積分）？`)) return;
+        const cashAmt = extractRewardCashAmount(item);
+        const confirmMsg =
+          cashAmt > 0
+            ? `確定為「${child.name}」兌換「${item.reward_name}」（扣除 ${item.points_cost} 積分，並自動存入 ${formatHKD(cashAmt)} 到爸媽保管戶口）？`
+            : `確定為「${child.name}」兌換「${item.reward_name}」（扣除 ${item.points_cost} 積分）？`;
+        if (!confirm(confirmMsg)) return;
+
         const log = {
           redeem_id: `rdm_${Date.now().toString(36)}`,
           child_id: child.child_id,
@@ -1123,9 +1147,31 @@ function renderRedeemView() {
         try {
           const saved = await dataService.redeemReward(log);
           state.data.redeem_logs.unshift(saved);
+
+          if (cashAmt > 0) {
+            const bankTx = {
+              tx_id: `tx_${Date.now().toString(36)}_rw`,
+              child_id: child.child_id,
+              tx_date: todayStr(),
+              tx_type: 'deposit',
+              amount: cashAmt,
+              category: '🏆 積分兌換現金',
+              notes: `兌換獎賞：${item.reward_name}（-${item.points_cost}分）`,
+              created_at: new Date().toISOString()
+            };
+            const savedTx = await dataService.saveMoneyTx(bankTx);
+            if (!Array.isArray(state.data.money_transactions)) state.data.money_transactions = [];
+            state.data.money_transactions.unshift(savedTx);
+          }
+
           dataService.saveLocalData(state.data);
           renderAll();
-          showToast(`已成功為 ${child.name} 兌換「${item.reward_name}」！`);
+          showToast(
+            cashAmt > 0
+              ? `已兌換「${item.reward_name}」並自動存入 ${formatHKD(cashAmt)} 到小銀行！`
+              : `已成功為 ${child.name} 兌換「${item.reward_name}」！`,
+            3800
+          );
         } catch (err) {
           showToast(`兌換失敗：${err.message}`, 4000);
         }
@@ -1347,6 +1393,215 @@ function closeRecordModal() {
   state.modalRecordId = '';
 }
 
+// ==================== Export Report (CSV & Printable PDF) ====================
+
+function csvCell(val) {
+  const s = String(val ?? '');
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function getReportDataForActiveChild() {
+  const child = getActiveChild();
+  if (!child) return null;
+  const pts = computeChildPointsSummary(child.child_id, state.data.exam_records, state.data.redeem_logs);
+  const bank = computeChildBankSummary(child.child_id);
+  const exams = (state.data.exam_records || [])
+    .filter(
+      (r) =>
+        r.child_id === child.child_id &&
+        (!state.filterGrade || r.grade === state.filterGrade) &&
+        (!state.filterSubject || r.subject === state.filterSubject)
+    )
+    .sort((a, b) => String(b.exam_date || '').localeCompare(String(a.exam_date || '')));
+  const redeems = (state.data.redeem_logs || [])
+    .filter((l) => l.child_id === child.child_id)
+    .sort((a, b) => String(b.redeem_date || '').localeCompare(String(a.redeem_date || '')));
+  const bankTxs = (state.data.money_transactions || [])
+    .filter((t) => t.child_id === child.child_id)
+    .sort((a, b) => String(b.tx_date || '').localeCompare(String(a.tx_date || '')));
+
+  // 按科目計算平均分
+  const subjMap = new Map();
+  for (const r of exams) {
+    const key = r.subject || '其他';
+    if (!subjMap.has(key)) subjMap.set(key, { subject: key, count: 0, totalPct: 0, pass: 0 });
+    const entry = subjMap.get(key);
+    entry.count += 1;
+    entry.totalPct += Number(r.percentage) || 0;
+    if (Number(r.percentage) >= (dataService.getSettings().passLine || 60)) entry.pass += 1;
+  }
+  const subjectStats = Array.from(subjMap.values()).map((s) => ({
+    ...s,
+    avgPct: Math.round((s.totalPct / s.count) * 10) / 10
+  }));
+
+  return { child, pts, bank, exams, redeems, bankTxs, subjectStats };
+}
+
+function exportChildReportCsv() {
+  const report = getReportDataForActiveChild();
+  if (!report) return;
+  const { child, pts, bank, exams, redeems, bankTxs, subjectStats } = report;
+  const filterNote = [state.filterGrade || '全部年級', state.filterSubject || '全部科目'].join('・');
+
+  const rows = [
+    ['小朋友學業成績與小銀行報告'],
+    ['小朋友', child.name, '現時年級', child.current_grade, '篩選範圍', filterNote, '匯出日期', todayStr()],
+    [],
+    ['【積分總覽】'],
+    ['現時積分結餘', '總獲得獎勵', '唔合格扣減', '已兌換積分', '評估總次數'],
+    [pts.balance, pts.totalEarned, -pts.totalDeducted, pts.totalSpent, pts.examCount],
+    [],
+    ['【爸媽保管戶口總覽 (HK$)】'],
+    ['現時保管結餘 (HK$)', '累計存入 (HK$)', '累計提取 (HK$)', '存提筆數'],
+    [bank.balance, bank.totalIn, bank.totalOut, bank.count],
+    [],
+    ['【各科平均表現】'],
+    ['科目', '評估次數', '平均百分比 (%)', '合格次數'],
+    ...subjectStats.map((s) => [s.subject, s.count, s.avgPct, s.pass]),
+    [],
+    ['【成績明細】'],
+    ['評估日期', '年級', '科目', '評估類型', '得分', '滿分', '百分比 (%)', '積分變動', '備註'],
+    ...exams.map((r) => [r.exam_date, r.grade, r.subject, r.exam_type, r.score, r.max_score, r.percentage, r.points_delta, r.notes || '']),
+    [],
+    ['【獎品兌換明細】'],
+    ['兌換日期', '獎品名稱', '消耗積分'],
+    ...redeems.map((l) => [l.redeem_date, l.reward_name, l.points_spent]),
+    [],
+    ['【爸媽保管戶口存提明細 (HK$)】'],
+    ['日期', '類型', '金額 (HK$)', '項目分類', '備註'],
+    ...bankTxs.map((t) => [t.tx_date, t.tx_type === 'withdraw' ? '提取' : '存入', t.tx_type === 'withdraw' ? -t.amount : t.amount, t.category, t.notes || ''])
+  ];
+
+  const csvContent = '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `學習與小銀行報告_${child.name}_${todayStr()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`已匯出「${child.name}」Excel 報告（.csv）！`);
+}
+
+function openPrintableReport() {
+  const report = getReportDataForActiveChild();
+  if (!report) return;
+  const { child, pts, bank, exams, redeems, bankTxs, subjectStats } = report;
+  const filterNote = [state.filterGrade || '全部年級', state.filterSubject || '全部科目'].join('・');
+  const passLine = dataService.getSettings().passLine || 60;
+
+  const win = window.open('', '_blank');
+  if (!win) {
+    showToast('瀏覽器封鎖了彈出視窗，請允許彈出視窗或改用「匯出 Excel (.csv)」', 4000);
+    return;
+  }
+
+  const html = `<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(child.name)} 學習成績與小銀行報告 (${todayStr()})</title>
+  <style>
+    body { font-family: 'Noto Sans TC', -apple-system, sans-serif; color: #1e293b; max-width: 820px; margin: 0 auto; padding: 24px 18px; line-height: 1.5; }
+    .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #1e293b; padding-bottom: 12px; margin-bottom: 18px; }
+    .header h1 { margin: 0; font-size: 1.35rem; }
+    .meta { font-size: 0.85rem; color: #475569; }
+    .summary-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 20px; }
+    .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 14px; background: #f8fafc; }
+    .box h3 { margin: 0 0 6px; font-size: 0.9rem; color: #475569; }
+    .big { font-size: 1.45rem; font-weight: 800; color: #0f172a; }
+    .sub { font-size: 0.8rem; color: #64748b; margin-top: 4px; }
+    h2 { font-size: 1rem; margin: 20px 0 8px; border-left: 4px solid ${escapeHtml(child.avatar_color || '#2563EB')}; padding-left: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; margin-bottom: 14px; }
+    th, td { border: 1px solid #e2e8f0; padding: 7px 9px; text-align: left; }
+    th { background: #f1f5f9; font-weight: 700; }
+    .pos { color: #059669; font-weight: 700; }
+    .neg { color: #dc2626; font-weight: 700; }
+    .print-bar { text-align: right; margin-bottom: 14px; }
+    .print-btn { padding: 8px 16px; background: #2563eb; color: #fff; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; }
+    @media print { .print-bar { display: none; } body { padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="print-bar">
+    <button class="print-btn" onclick="window.print()">🖨️ 列印 / 儲存為 PDF</button>
+  </div>
+  <div class="header">
+    <div>
+      <h1>🎓 ${escapeHtml(child.name)}（${escapeHtml(child.current_grade)}）學業成績與小銀行報告</h1>
+      <div class="meta">篩選範圍：${escapeHtml(filterNote)}・報告日期：${todayStr()}</div>
+    </div>
+  </div>
+  <div class="summary-grid">
+    <div class="box">
+      <h3>🏆 獎勵積分結餘</h3>
+      <div class="big">${pts.balance} 分</div>
+      <div class="sub">總獲得 +${pts.totalEarned}・扣減 -${pts.totalDeducted}・已兌換 ${pts.totalSpent}</div>
+    </div>
+    <div class="box">
+      <h3>🏦 爸媽保管戶口結餘</h3>
+      <div class="big">${escapeHtml(formatHKD(bank.balance))}</div>
+      <div class="sub">累計存入 ${escapeHtml(formatHKD(bank.totalIn))}・累計提取 ${escapeHtml(formatHKD(bank.totalOut))}</div>
+    </div>
+  </div>
+
+  <h2>📊 各科平均表現</h2>
+  ${
+    subjectStats.length === 0
+      ? '<p class="meta">暫無成績紀錄</p>'
+      : `<table><thead><tr><th>科目</th><th>評估次數</th><th>平均百分比</th><th>合格次數（≥${passLine}%）</th></tr></thead><tbody>
+        ${subjectStats.map((s) => `<tr><td>${escapeHtml(s.subject)}</td><td>${s.count}</td><td class="${s.avgPct >= passLine ? 'pos' : 'neg'}">${s.avgPct}%</td><td>${s.pass} / ${s.count}</td></tr>`).join('')}
+      </tbody></table>`
+  }
+
+  <h2>📝 成績紀錄明細（共 ${exams.length} 筆）</h2>
+  ${
+    exams.length === 0
+      ? '<p class="meta">暫無成績紀錄</p>'
+      : `<table><thead><tr><th>日期</th><th>年級</th><th>科目</th><th>類型</th><th>分數</th><th>百分比</th><th>積分</th><th>備註</th></tr></thead><tbody>
+        ${exams
+          .map(
+            (r) =>
+              `<tr><td>${escapeHtml(r.exam_date)}</td><td>${escapeHtml(r.grade)}</td><td>${escapeHtml(r.subject)}</td><td>${escapeHtml(r.exam_type)}</td><td>${r.score}/${r.max_score}</td><td class="${Number(r.percentage) >= passLine ? 'pos' : 'neg'}">${r.percentage}%</td><td class="${Number(r.points_delta) >= 0 ? 'pos' : 'neg'}">${Number(r.points_delta) >= 0 ? '+' : ''}${r.points_delta}</td><td>${escapeHtml(r.notes || '')}</td></tr>`
+          )
+          .join('')}
+      </tbody></table>`
+  }
+
+  <h2>🎁 獎品兌換紀錄（共 ${redeems.length} 筆）</h2>
+  ${
+    redeems.length === 0
+      ? '<p class="meta">暫無兌換紀錄</p>'
+      : `<table><thead><tr><th>日期</th><th>獎品名稱</th><th>消耗積分</th></tr></thead><tbody>
+        ${redeems.map((l) => `<tr><td>${escapeHtml(l.redeem_date)}</td><td>${escapeHtml(l.reward_name)}</td><td class="neg">-${l.points_spent} 分</td></tr>`).join('')}
+      </tbody></table>`
+  }
+
+  <h2>🏦 爸媽保管戶口存提明細（共 ${bankTxs.length} 筆）</h2>
+  ${
+    bankTxs.length === 0
+      ? '<p class="meta">暫無存提紀錄</p>'
+      : `<table><thead><tr><th>日期</th><th>類型</th><th>項目分類</th><th>金額</th><th>備註</th></tr></thead><tbody>
+        ${bankTxs
+          .map((t) => {
+            const isW = t.tx_type === 'withdraw';
+            return `<tr><td>${escapeHtml(t.tx_date)}</td><td>${isW ? '提取' : '存入'}</td><td>${escapeHtml(t.category)}</td><td class="${isW ? 'neg' : 'pos'}">${isW ? '-' : '+'}${escapeHtml(formatHKD(t.amount))}</td><td>${escapeHtml(t.notes || '')}</td></tr>`;
+          })
+          .join('')}
+      </tbody></table>`
+  }
+</body>
+</html>`;
+
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+}
+
 // ==================== Event Bindings ====================
 
 function bindEvents() {
@@ -1360,7 +1615,7 @@ function bindEvents() {
     if (!state.isKidMode) syncFromCloud(false);
   });
 
-  // Dashboard filters
+  // Dashboard filters & export report
   document.getElementById('filter-grade')?.addEventListener('change', (e) => {
     state.filterGrade = e.target.value;
     renderDashboard();
@@ -1373,6 +1628,8 @@ function bindEvents() {
     resetExamForm();
     switchView('scan');
   });
+  document.getElementById('btn-export-report-csv')?.addEventListener('click', exportChildReportCsv);
+  document.getElementById('btn-export-report-print')?.addEventListener('click', openPrintableReport);
 
   // Modal controls
   document.getElementById('btn-close-modal')?.addEventListener('click', closeRecordModal);
@@ -1706,11 +1963,16 @@ function bindEvents() {
   // Reward catalog item form
   document.getElementById('reward-item-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    let rewardName = document.getElementById('reward-item-name').value.trim();
+    const cashVal = Number(document.getElementById('reward-item-cash')?.value || 0);
+    if (Number.isFinite(cashVal) && cashVal > 0 && !/(?:HK\$|\$|港幣)\s*\d|\d\s*(?:蚊|元)/i.test(rewardName)) {
+      rewardName = `${rewardName} (HK$${cashVal})`;
+    }
     const item = {
       reward_id: `rw_${Date.now().toString(36)}`,
-      reward_name: document.getElementById('reward-item-name').value.trim(),
+      reward_name: rewardName,
       points_cost: Number(document.getElementById('reward-item-cost').value) || 50,
-      icon: document.getElementById('reward-item-icon').value.trim() || '🎁',
+      icon: document.getElementById('reward-item-icon').value.trim() || (cashVal > 0 ? '💵' : '🎁'),
       created_at: new Date().toISOString()
     };
     try {
@@ -1720,7 +1982,7 @@ function bindEvents() {
       e.target.reset();
       document.getElementById('reward-item-icon').value = '🎁';
       renderRedeemView();
-      showToast('已加入獎品商店！');
+      showToast(cashVal > 0 ? `已加入現金獎賞（兌換自動存入 HK$${cashVal}）！` : '已加入獎品商店！');
     } catch (err) {
       showToast(`新增失敗：${err.message}`, 4000);
     }

@@ -109,6 +109,20 @@
           <div id="exam-records-list" class="record-list"></div>
         </div>
 
+        <!-- Export Report Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📤 匯出學習與小銀行報告</h2>
+              <p class="card-subtitle">包含各科成績摘要、積分結餘、兌換紀錄及爸媽保管戶口明細</p>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <button type="button" id="btn-export-report-csv" class="btn btn-secondary btn-sm">📊 匯出 Excel (.csv)</button>
+            <button type="button" id="btn-export-report-print" class="btn btn-primary btn-sm">🖨️ 列印 / 存 PDF</button>
+          </div>
+        </div>
+
         <!-- Kid Mode ONLY: Read-Only Wishlist -->
         <div id="kid-wishlist-card" class="card hidden">
           <div class="card-header">
@@ -355,7 +369,11 @@
               </div>
               <div class="field full">
                 <label for="reward-item-name">獎品名稱</label>
-                <input id="reward-item-name" type="text" class="input" placeholder="例如：週末去主題樂園 / 買 LEGO" required />
+                <input id="reward-item-name" type="text" class="input" placeholder="例如：積分換現金 / 週末去主題樂園" required />
+              </div>
+              <div class="field full">
+                <label for="reward-item-cash">自動存入銀行現金金額 HK$（選填，如屬現金獎賞才填）</label>
+                <input id="reward-item-cash" type="number" step="0.5" min="0" class="input" placeholder="例如：50（兌換時會自動存入爸媽保管戶口；非現金留空）" />
               </div>
             </div>
             <button type="submit" class="btn btn-secondary btn-block">加入獎品清單</button>
